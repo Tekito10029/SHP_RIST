@@ -175,7 +175,10 @@ Public Sub Run_製造票_出荷予定表()
         vCompany = GetCompanyFromRangeOrShape(wsSrc, "C3:I4")          ' ★社名：範囲走査＋図形も見る
         vQty = BuildPlusJoinLimited(wsSrc.Range("K6:K19"), 7)          ' ★数量：K6:K19、最大7要素
 
-        vWeight = GetSumUnderHeader(wsSrc, Array("質量", "質量(kg)", "テーブル質量", "質*量"), 50)
+        Dim rgKg As Range
+        Set rgKg = wsSrc.Range("M20")  ' ← 元データの「テーブル質量(kg) の合計」セル
+        
+        vWeight = KgCellToTon_1dp(rgKg)   ' ← ここで t に変換（小数1桁、0.0→0.1）
         
         manuRaw = GetTextRightOfLabel(wsSrc, Array("製造番号", "製*造*番*号"), 8)
         manuNo = GetDigits(manuRaw)
@@ -223,15 +226,12 @@ Public Sub Run_製造票_出荷予定表()
 
         wsOut.Cells(nextRow, "G").Value = vCode                 ' L1:M1下3桁 + K3(mmdd)
         
-        vWeight = KgToTon_1dp(vWeight)  ' kg → t（小数1桁・四捨五入）
+        'vWeight = KgToTon_1dp(vWeight)  ' kg → t（小数1桁・四捨五入）
         With wsOut.Cells(nextRow, "H")
             .NumberFormat = "0.0"
-            If IsEmpty(vWeight) Or CStr(vWeight) = "" Then
-                .Value = ""
-            Else
-                .Value = vWeight
-            End If
+            .Value = vWeight
         End With
+
 
 
         ' 見た目（必要なら）
@@ -1724,48 +1724,138 @@ End Function
 
 ' kg → t に変換し、小数1桁で四捨五入
 ' ※四捨五入結果が 0.0 になる（かつ元kg>0）場合は 0.1 にする
-Private Function KgToTon_1dp(ByVal v As Variant) As Variant
+' kg → t に変換し、小数1桁で四捨五入
+' ※四捨五入結果が 0.0（かつ元kg>0）なら 0.1 にする
+' ※ "12.290" を 12,290kg（ドット千区切り）として扱える
+'========================================================
+' 重量セル（通貨書式・=SUMでもOK）から kg を正しく読み、
+' tへ変換して小数1桁（四捨五入）。0.0なら0.1（ただし元が0は0.0）
+'========================================================
+Public Function KgCellToTon_1dp(ByVal rg As Range) As Variant
     On Error GoTo EH
 
-    If IsError(v) Then
-        KgToTon_1dp = ""
-        Exit Function
-    End If
-
-    Dim s As String
-    s = Trim$(CStr(v))
-    If s = "" Then
-        KgToTon_1dp = ""
-        Exit Function
-    End If
-
-    ' "kg" 等が混ざっても吸収
-    s = Replace(s, ",", "")
-    s = Replace(s, "kg", "", 1, -1, vbTextCompare)
-    s = Replace(s, "ｋｇ", "", 1, -1, vbTextCompare)
-
-    If Not IsNumeric(s) Then
-        KgToTon_1dp = ""
-        Exit Function
-    End If
+    Dim v As Variant: v = rg.Value2      ' 実値（数値）を優先
+    Dim t As String:  t = Trim$(rg.text) ' 見た目（12.290 等）
 
     Dim kg As Double
-    kg = CDbl(s)
+    kg = GetKgSmart(v, t)
 
     Dim ton As Double
     ton = kg / 1000#
 
     Dim r As Double
-    r = WorksheetFunction.Round(ton, 1)  ' 小数1桁で四捨五入
+    r = WorksheetFunction.Round(ton, 1)
 
-    ' 0.0 表記になる場合は 0.1（ただし元が0なら0.0のまま）
     If kg > 0 And r = 0 Then r = 0.1
-
-    KgToTon_1dp = r
+    KgCellToTon_1dp = r
     Exit Function
 
 EH:
-    KgToTon_1dp = ""
+    KgCellToTon_1dp = ""
+End Function
+
+' v(Value2) と t(Text) から kg を決める
+Private Function GetKgSmart(ByVal v As Variant, ByVal t As String) As Double
+    ' まず Value2 が数値ならそれを基本にする
+    If IsNumeric(v) Then
+        Dim base As Double
+        base = CDbl(v)
+
+        ' ただし「見た目が 12.290（千区切りドット）」の時に base が 12.29 になってしまうケースを救う
+        If LooksLikeThousandGroupText(t) Then
+            GetKgSmart = ParseFlexibleNumber(t)  ' 12.290 → 12290
+            Exit Function
+        End If
+
+        GetKgSmart = base
+        Exit Function
+    End If
+
+    ' 数値で取れない場合は Text から読む
+    GetKgSmart = ParseFlexibleNumber(t)
+End Function
+
+' 見た目が千区切りっぽいか（通貨記号など含んでてもOK）
+Private Function LooksLikeThousandGroupText(ByVal s As String) As Boolean
+    s = CleanNumberText(s)
+
+    ' 例: 12.290 / 1.234.567 / 12,290 / 1,234,567
+    If InStr(s, ".") > 0 Then
+        LooksLikeThousandGroupText = LooksLikeThousandGroup(s, ".")
+        Exit Function
+    End If
+    If InStr(s, ",") > 0 Then
+        LooksLikeThousandGroupText = LooksLikeThousandGroup(s, ",")
+        Exit Function
+    End If
+    LooksLikeThousandGroupText = False
+End Function
+
+' 数値っぽい文字列へ整形（通貨記号や空白など除去）
+Private Function CleanNumberText(ByVal s As String) As String
+    s = Trim$(s)
+    s = Replace(s, " ", "")
+    s = Replace(s, ChrW(&H3000), "")
+    s = Replace(s, "\", "")
+    s = Replace(s, "￥", "")
+    s = Replace(s, "円", "")
+    s = Replace(s, "kg", "", 1, -1, vbTextCompare)
+    s = Replace(s, "ｋｇ", "", 1, -1, vbTextCompare)
+    s = Replace(s, "，", ",")
+    s = Replace(s, "．", ".")
+    CleanNumberText = s
+End Function
+
+' "12.290" / "12,290" / "12.290,5" / "12,290.5" などを吸収して数値化
+Private Function ParseFlexibleNumber(ByVal s As String) As Double
+    s = CleanNumberText(s)
+
+    Dim pDot As Long, pComma As Long
+    pDot = InStrRev(s, ".")
+    pComma = InStrRev(s, ",")
+
+    If pDot > 0 And pComma > 0 Then
+        ' 両方ある：最後に出る方を小数点とみなす
+        If pComma > pDot Then
+            ' 12.290,5 → "."は千区切り、","が小数
+            s = Replace(s, ".", "")
+            s = Replace(s, ",", ".")
+        Else
+            ' 12,290.5 → ","は千区切り、"."が小数
+            s = Replace(s, ",", "")
+        End If
+    ElseIf pComma > 0 Then
+        If LooksLikeThousandGroup(s, ",") Then
+            s = Replace(s, ",", "")
+        Else
+            s = Replace(s, ",", ".")
+        End If
+    ElseIf pDot > 0 Then
+        If LooksLikeThousandGroup(s, ".") Then
+            s = Replace(s, ".", "")
+        Else
+            ' "." を小数点として扱う（そのまま）
+        End If
+    End If
+
+    ParseFlexibleNumber = CDbl(s)
+End Function
+
+' 12.290 / 1.234.567 のような「3桁区切り」っぽいか判定
+Private Function LooksLikeThousandGroup(ByVal s As String, ByVal sep As String) As Boolean
+    Dim parts() As String
+    parts = Split(s, sep)
+    If UBound(parts) < 1 Then Exit Function
+
+    Dim i As Long
+    If Len(parts(UBound(parts))) <> 3 Then Exit Function
+
+    For i = 1 To UBound(parts) - 1
+        If Len(parts(i)) <> 3 Then Exit Function
+    Next i
+
+    If Len(parts(0)) < 1 Or Len(parts(0)) > 3 Then Exit Function
+    LooksLikeThousandGroup = True
 End Function
 
 '================================================
