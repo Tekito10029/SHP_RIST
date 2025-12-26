@@ -37,7 +37,7 @@ Public Sub Setup_製造票_出荷予定表()
         .Range("A13").Value = "AM/PM（例 L4）"
         .Range("A14").Value = "数量範囲（例 K6:K19）"
         .Range("A15").Value = "K3（例 入荷日。mmddで使用）"
-        .Range("A16").Value = "L1:M1（製造番号。下3桁で使用）"
+        .Range("A16").Value = "L1:N1（製造番号。下3桁で使用）"
         .Range("A17").Value = "重量（例 M20）"
 
         .Range("B2").Value = ""
@@ -54,7 +54,7 @@ Public Sub Setup_製造票_出荷予定表()
         .Range("B13").Value = "L4"
         .Range("B14").Value = "K6:K19"
         .Range("B15").Value = "K3"
-        .Range("B16").Value = "L1:M1"
+        .Range("B16").Value = "L1:N1"
         .Range("B17").Value = "M20"
 
         .Columns("A:B").AutoFit
@@ -104,7 +104,7 @@ Public Sub Run_製造票_出荷予定表()
     If addrAMPM = "" Then addrAMPM = "L4"
     If addrQty = "" Then addrQty = "K6:K19"
     If addrK3 = "" Then addrK3 = "K3"
-    If addrManu = "" Then addrManu = "L1:M1"
+    If addrManu = "" Then addrManu = "L1:N1"
     If addrWeight = "" Then addrWeight = "M20"
 
     Dim paths As Variant
@@ -120,7 +120,8 @@ Public Sub Run_製造票_出荷予定表()
     Call ProgressBegin(total, "製造票取り込み")
     
     Dim wbOut As Workbook: Set wbOut = GetOrOpenOutputWorkbook(outBookPath)
-    Dim wsOut As Worksheet: Set wsOut = GetFirstVisibleSheet(wbOut)   ' ★先頭（可視）シート固定
+    Dim wsOut As Worksheet: Set wsOut = wbOut.Worksheets(1)   ' ★先頭シート固定
+    If wsOut.Visible <> xlSheetVisible Then Set wsOut = GetFirstVisibleSheet(wbOut)
 
     Dim prevCalc As XlCalculation: prevCalc = Application.Calculation
     Application.ScreenUpdating = False
@@ -128,8 +129,12 @@ Public Sub Run_製造票_出荷予定表()
     Application.DisplayAlerts = False
     Application.Calculation = xlCalculationManual
 
-    Dim nextRow As Long
-    nextRow = GetNextRowScan(wsOut, "B", outStartRow, 5000) ' B列基準で次行
+    Dim recs As Collection: Set recs = New Collection
+
+    Dim logRow As Long
+    logRow = LastUsedRowValues_NoTemplate(wsOut, "A", "H")
+    If logRow < outStartRow Then logRow = outStartRow - 1
+    logRow = logRow + 1
 
     Dim i As Long
     For i = LBound(paths) To UBound(paths)
@@ -141,12 +146,12 @@ Public Sub Run_製造票_出荷予定表()
 
         If Not FileExistsSmart(fpath) Then
             ' 見つからない場合：A列にパスだけ残す（任意）
-            wsOut.Cells(nextRow, "A").Value = fpath
-            wsOut.Cells(nextRow, "B").Value = ""
-            wsOut.Cells(nextRow, "C").Value = ""
-            wsOut.Cells(nextRow, "D").Value = ""
-            wsOut.Cells(nextRow, "E").Value = "NOT_FOUND"
-            nextRow = nextRow + 1
+            wsOut.Cells(logRow, "A").Value = fpath
+            wsOut.Cells(logRow, "B").Value = ""
+            wsOut.Cells(logRow, "C").Value = ""
+            wsOut.Cells(logRow, "D").Value = ""
+            wsOut.Cells(logRow, "E").Value = "NOT_FOUND"
+            logRow = logRow + 1
             GoTo CONT
         End If
         
@@ -194,64 +199,23 @@ Public Sub Run_製造票_出荷予定表()
         " 製造番号=" & GetTextRightOfLabel(wsSrc, Array("製造番号", "製*造*番*号"), 8)
 
         
-        Dim mmdd As String
-        mmdd = NormalizeMMDD(inDate)
-        If IsDate(inDate) Then
-            mmdd = Format$(CDate(inDate), "mmdd")
-        End If
-        
-        vCode = Right$(manuNo, 3) & mmdd
-        
-        ' 出力：画像の配置（B～H）
-        wsOut.Cells(nextRow, "A").Value = fpath                 ' 追跡用（不要なら削除可）
-        wsOut.Cells(nextRow, "B").Value = vDue                  ' K4
-        wsOut.Cells(nextRow, "C").Value = WeekdayJP(vDue)       ' 曜日
-        wsOut.Cells(nextRow, "D").Value = vAMPM                 ' L4
-        wsOut.Cells(nextRow, "E").Value = vCompany              ' C3:I4
-        wsOut.Cells(nextRow, "F").Value = vQty                  ' K6:K19
-        
-        '--- 末尾4桁が数字なら mm/dd に整形（1223 -> 12/23）
-        Dim tail4 As String
-        tail4 = Right$(CStr(vCode), 4)
-        
-        If tail4 Like "####" Then
-            vCode = Left$(CStr(vCode), Len(CStr(vCode)) - 4) & Left$(tail4, 2) & "/" & Right$(tail4, 2)
-        End If
-        
-        '--- G列は文字列として入れる（Excelの自動解釈を防ぐ）
-        With wsOut.Cells(nextRow, "G")
-            .NumberFormat = "@"
-            .Value = "'" & CStr(vCode)
-        End With
-
-        wsOut.Cells(nextRow, "G").Value = vCode                 ' L1:M1下3桁 + K3(mmdd)
-        
-        'vWeight = KgToTon_1dp(vWeight)  ' kg → t（小数1桁・四捨五入）
-        With wsOut.Cells(nextRow, "H")
-            .NumberFormat = "0.0"
-            .Value = vWeight
-        End With
-
-
-
-        ' 見た目（必要なら）
-        wsOut.Cells(nextRow, "B").NumberFormatLocal = "m/d"
-        wsOut.Cells(nextRow, "H").NumberFormatLocal = "0.###"
+        ' vCode は既に Right$(manuNo,3) & NormalizeMMDD_Slash(inDate) で作成済み
+        ' 出力は最後にまとめて整頓して差し込む（既存は消さない）
+        recs.Add Array(fpath, CDate(vDue), CStr(vAMPM), CStr(vCompany), CStr(vQty), CStr(vCode), vWeight)
 
         wbSrc.Close SaveChanges:=False
         Set wbSrc = Nothing
 
-        nextRow = nextRow + 1
         GoTo CONT
 
 SRC_ERR:
         On Error Resume Next
         If Not wbSrc Is Nothing Then wbSrc.Close SaveChanges:=False
         On Error GoTo 0
-        wsOut.Cells(nextRow, "A").Value = fpath
-        wsOut.Cells(nextRow, "E").Value = "ERROR: " & Err.Description
-        wsOut.Cells(nextRow, "I").Value = "ERROR"
-        nextRow = nextRow + 1
+        wsOut.Cells(logRow, "A").Value = fpath
+        wsOut.Cells(logRow, "E").Value = "ERROR: " & Err.Description
+        wsOut.Cells(logRow, "I").Value = "ERROR"
+        logRow = logRow + 1
         Err.Clear
 
 CONT:
@@ -265,7 +229,7 @@ CONT:
 
     If wbOut.path <> "" Then On Error Resume Next: wbOut.Save: On Error GoTo 0
 
-    Call SortAndGapByDueDate_v4(wsOut, outStartRow, 3)
+    If recs.Count > 0 Then Call IntegrateRecords_KeepExisting(wsOut, outStartRow, recs, Date)
     
     Call ApplyBorderLayoutFromTemplate(wsOut, 5, "A", "H", 6, "G")
 
@@ -336,7 +300,7 @@ CONT:
 End Function
 
 '=========================
-' 変換：コード（L1:M1 下3桁 + K3(mmdd)）
+' 変換：コード（L1:N1 下3桁 + K3(mmdd)）
 '=========================
 Private Function BuildCode(ByVal manuVal As Variant, ByVal k3Val As Variant) As String
     Dim manu As String: manu = CStr(manuVal)
@@ -2515,6 +2479,964 @@ CONT:
 
 End Sub
 
+'================================================
+' v5: 既存データを消さない整頓
+'  - 読み取り/書き戻しは FormulaR1C1（数式も保持）
+'  - 日付が無い行も削除せず、直前の納期グループにぶら下げて保持
+'  - 納期ソート（年跨ぎは baseDate 基準）+ 日付切替で 3行（空/計/空）
+'  - 同一日付内で会社名（英数字除外キー）が変われば 1行空け
+'================================================
+Public Sub SortAndGapByDueDate_v5(ByVal ws As Worksheet, ByVal startRow As Long, ByVal gapRows As Long, ByVal baseDate As Date)
+    Const FIRST_COL As String = "A"
+    Const LAST_COL  As String = "H"   ' 必要なら I に
+    Const COL_DUE As Long = 2         'B
+    Const COL_COMPANY As Long = 5     'E
+    Const COL_G As Long = 7           'G
+    Const COL_H As Long = 8           'H
+
+    If gapRows <> 3 Then gapRows = 3
+
+    Dim cFirst As Long, cLast As Long
+    cFirst = ws.Range(FIRST_COL & "1").Column
+    cLast = ws.Range(LAST_COL & "1").Column
+
+    Dim lastRow As Long
+    lastRow = LastUsedRowAny(ws, FIRST_COL, LAST_COL)
+    If lastRow < startRow Then Exit Sub
+
+    ' ★数式も含めて取得（これが「元々の入力が消える」対策の要）
+    Dim src As Variant
+    src = ws.Range(FIRST_COL & startRow & ":" & LAST_COL & lastRow).FormulaR1C1
+
+    '--- 抽出（計行は除外するが、日付が無い行も保持する）
+    Dim rows() As Variant, keys() As Double, seq() As Long, isData() As Boolean
+    Dim n As Long: n = 0
+    Dim s As Long: s = 0
+
+    Dim prevKey As Double: prevKey = -1
+
+    Dim r As Long
+    For r = 1 To UBound(src, 1)
+        If RowAllBlank(src, r) Then GoTo CONT
+
+        ' 既存の計行は作り直すので除外（必要なら残す運用にもできます）
+        If Trim$(CStr(src(r, COL_G))) = "計" Then GoTo CONT
+
+        n = n + 1
+        s = s + 1
+        ReDim Preserve rows(1 To n)
+        ReDim Preserve keys(1 To n)
+        ReDim Preserve seq(1 To n)
+        ReDim Preserve isData(1 To n)
+
+        rows(n) = GetRow2D(src, r) ' 1×N の2D配列
+        seq(n) = s
+
+        Dim dueV As Variant
+        dueV = rows(n)(1, COL_DUE)
+
+        If IsDueLike(dueV) Then
+            ' 年跨ぎキーでソート（内部キー）
+            keys(n) = DueKey_WrapYear(dueV, baseDate)
+            prevKey = keys(n)
+            isData(n) = True
+
+            ' 表示用は年なし（m/d）にする（後で年削除したいならここを外してもOK）
+            Dim nd As Variant
+            nd = NormalizeDueDate_WrapYear(dueV, baseDate)
+            If IsDate(nd) Then rows(n)(1, COL_DUE) = Format$(CDate(nd), "m/d")
+        Else
+            ' 日付がない行も削除しない：直前の納期グループにぶら下げる
+            isData(n) = False
+            If prevKey >= 0 Then
+                keys(n) = prevKey
+            Else
+                keys(n) = 1E+30 ' 先頭付近の無日付行は末尾へ
+            End If
+        End If
+CONT:
+    Next r
+
+    If n = 0 Then Exit Sub
+
+    '--- (キー, 元順) でソート（同一キー内は元の順を維持）
+    QuickSortRows2 keys, seq, rows, 1, n
+
+    '--- 会社切替の空行数を見積もる（同一日付キー内で、データ行同士だけ）
+    Dim compGaps As Long: compGaps = 0
+    Dim i As Long
+    For i = 2 To n
+        If keys(i) = keys(i - 1) Then
+            Dim prevIsData As Boolean, curIsData As Boolean
+            prevIsData = IsDueLike(rows(i - 1)(1, COL_DUE)) ' 表示が m/d でも IsDueLike は True になる想定
+            curIsData = IsDueLike(rows(i)(1, COL_DUE))
+
+            If prevIsData And curIsData Then
+                Dim c1 As String, c2 As String
+                c1 = CompanyKey_TextOnly(CStr(rows(i - 1)(1, COL_COMPANY)))
+                c2 = CompanyKey_TextOnly(CStr(rows(i)(1, COL_COMPANY)))
+                If c1 <> "" And c2 <> "" And c1 <> c2 Then compGaps = compGaps + 1
+            End If
+        End If
+    Next i
+
+    '--- 日付グループ数（キーが変わる回数。無効キー(1E+30)はグループ扱いしない）
+    Dim groups As Long: groups = 0
+    Dim prevK As Double: prevK = -1
+    For i = 1 To n
+        If keys(i) < 1E+29 Then
+            If prevK < 0 Or keys(i) <> prevK Then groups = groups + 1
+            prevK = keys(i)
+        End If
+    Next i
+
+    Dim needRows As Long
+    needRows = n + groups * gapRows + compGaps + 5
+
+    Dim clearEnd As Long
+    clearEnd = startRow + needRows - 1
+
+    ' ★必要分だけクリア（下の既存入力を不用意に消さない）
+    ws.Range(FIRST_COL & startRow & ":" & LAST_COL & clearEnd).ClearContents
+
+    '--- 書き戻し
+    Dim outRow As Long: outRow = startRow
+    Dim groupStart As Long: groupStart = outRow
+    Dim groupKey As Double: groupKey = -1
+    Dim lastComp As String: lastComp = ""
+
+    For i = 1 To n
+        Dim k As Double: k = keys(i)
+
+        ' グループ切替（有効キーのみ）
+        If k < 1E+29 Then
+            If groupKey < 0 Then
+                groupKey = k
+                groupStart = outRow
+                lastComp = ""
+            ElseIf k <> groupKey Then
+                ' 前グループを締める
+                InsertGapAndTotal ws, groupStart, outRow - 1, outRow, gapRows
+                outRow = outRow + gapRows
+                groupStart = outRow
+                groupKey = k
+                lastComp = ""
+            End If
+
+            ' 同一日付内：会社名が変わったら1行空け（データ行っぽい時だけ）
+            Dim curComp As String
+            curComp = CompanyKey_TextOnly(CStr(rows(i)(1, COL_COMPANY)))
+            If lastComp <> "" And curComp <> "" And curComp <> lastComp Then
+                outRow = outRow + 1
+            End If
+            lastComp = curComp
+        End If
+
+        ' 1行書き込み（数式も保持）
+        ws.Cells(outRow, cFirst).Resize(1, cLast - cFirst + 1).FormulaR1C1 = rows(i)
+        outRow = outRow + 1
+    Next i
+
+    ' 最後の有効グループを締める
+    If groupKey >= 0 And groupKey < 1E+29 Then
+        InsertGapAndTotal ws, groupStart, outRow - 1, outRow, gapRows
+    End If
+End Sub
+
+' 2D配列(src)のr行目を「1×N」の2D配列にして返す
+Private Function GetRow2D(ByVal a As Variant, ByVal r As Long) As Variant
+    Dim c As Long, n As Long
+    n = UBound(a, 2)
+    Dim rowArr() As Variant
+    ReDim rowArr(1 To 1, 1 To n)
+    For c = 1 To n
+        rowArr(1, c) = a(r, c)
+    Next c
+    GetRow2D = rowArr
+End Function
+
+'========================================================
+' v6: 既存行を消さない整頓（拾い漏れ防止：結合セルも回収）
+' - 既存のデータ行をすべて回収して並べ替え対象に含める
+' - 既存の「計」行は作り直す（残したい場合は言ってください）
+' - 日付は baseDate 基準で年跨ぎ判定（12月実行なら1月以降は翌年扱い）
+' - 日付ブロック毎に 3行（空/計/空）を追加、計行のHにSUM
+' - 同一日付内で会社名（英数字無視キー）が変われば1行空け
+'========================================================
+Public Sub SortAndGapByDueDate_v6_Preserve(ByVal ws As Worksheet, ByVal startRow As Long, ByVal gapRows As Long, _
+                                          ByVal baseDate As Date, ByVal firstColLetter As String, ByVal lastColLetter As String)
+
+    Const COL_DUE As Long = 2       'B
+    Const COL_COMPANY As Long = 5   'E
+    Const COL_G As Long = 7         'G
+    Const COL_H As Long = 8         'H
+
+    If gapRows <> 3 Then gapRows = 3
+
+    Dim cFirst As Long, cLast As Long
+    cFirst = ws.Range(firstColLetter & "1").Column
+    cLast = ws.Range(lastColLetter & "1").Column
+
+    Dim lastRow As Long
+    lastRow = LastUsedRowAny_v6(ws, firstColLetter, lastColLetter)
+    If lastRow < startRow Then Exit Sub
+
+    ' 最後の「計」行が lastRow より下にある可能性に備えて探す
+    Dim scanEnd As Long, r As Long, lastTotalRow As Long
+    scanEnd = Application.Min(ws.rows.Count, lastRow + 30)
+    lastTotalRow = 0
+    For r = startRow To scanEnd
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then lastTotalRow = r
+    Next r
+
+    Dim endRowInput As Long
+    endRowInput = lastRow
+    If lastTotalRow > 0 Then
+        If lastTotalRow + 1 > endRowInput Then endRowInput = lastTotalRow + 1
+    End If
+
+    ' 範囲を一括で取得（数式も保持）
+    Dim src As Variant
+    src = ws.Range(ws.Cells(startRow, cFirst), ws.Cells(endRowInput, cLast)).FormulaR1C1
+
+    ' 回収
+    Dim rows() As Variant, keys() As Double, seq() As Long
+    Dim n As Long: n = 0
+    Dim s As Long: s = 0
+
+    Dim prevKey As Double: prevKey = -1
+
+    Dim rr As Long
+    For rr = 1 To UBound(src, 1)
+        Dim sheetRow As Long
+        sheetRow = startRow + rr - 1
+
+        ' 見た目も含めて空行判定（結合セルの表示も拾う）
+        If Not RowHasVisibleValue_v6(ws, sheetRow, cFirst, cLast) Then GoTo CONT
+
+        ' 既存の計行は作り直すため除外
+        If Trim$(CStr(ws.Cells(sheetRow, "G").Value2)) = "計" Then GoTo CONT
+
+        n = n + 1
+        s = s + 1
+        ReDim Preserve rows(1 To n)
+        ReDim Preserve keys(1 To n)
+        ReDim Preserve seq(1 To n)
+
+        rows(n) = GetRow2D_v6(src, rr) ' 1×N の2D
+        seq(n) = s
+
+        rows(n) = GetRow2D_v6(src, rr) ' 1×N の2D
+        seq(n) = s
+        
+        ' ★B(日付)とC(曜日)は数式ではなく「表示文字」で固定する（ここが重要）
+        rows(n)(1, 2) = Trim$(ws.Cells(sheetRow, "B").text)   ' B列＝日付
+        rows(n)(1, 3) = Trim$(ws.Cells(sheetRow, "C").text)   ' C列＝曜日
+        ' （任意）会社名も式で出ているなら表示文字に寄せたい場合
+        rows(n)(1, 5) = Trim$(ws.Cells(sheetRow, "E").text)   ' E列＝会社名
+        
+        Dim dueV As Variant
+        dueV = rows(n)(1, 2)   ' ★必ず表示文字のB列で判定
+
+        If IsDueLike_v6(dueV) Then
+            keys(n) = DueKey_WrapYear_v6(dueV, baseDate)
+            prevKey = keys(n)
+
+            ' 表示は年なし m/d に寄せる（年を消したい要件対応）
+            Dim nd As Variant
+            nd = NormalizeDueDate_WrapYear_v6(dueV, baseDate)
+            If IsDate(nd) Then rows(n)(1, COL_DUE) = Format$(CDate(nd), "m/d")
+        Else
+            ' 日付が無い行も消さない：直前キーへぶら下げ
+            If prevKey >= 0 Then
+                keys(n) = prevKey
+            Else
+                keys(n) = 1E+30
+            End If
+        End If
+CONT:
+    Next rr
+
+    If n = 0 Then Exit Sub
+
+    ' (key, seq) で安定ソート
+    QuickSortRows2_v6 keys, seq, rows, 1, n
+
+    ' 会社切替の空行数（同一日付内のみ）
+    Dim compGaps As Long: compGaps = 0
+    Dim i As Long
+    For i = 2 To n
+        If keys(i) = keys(i - 1) And keys(i) < 1E+29 Then
+            Dim c1 As String, c2 As String
+            c1 = CompanyKey_TextOnly_v6(CStr(rows(i - 1)(1, COL_COMPANY)))
+            c2 = CompanyKey_TextOnly_v6(CStr(rows(i)(1, COL_COMPANY)))
+            If c1 <> "" And c2 <> "" And c1 <> c2 Then compGaps = compGaps + 1
+        End If
+    Next i
+
+    ' 日付グループ数
+    Dim groups As Long: groups = 0
+    Dim prevK As Double: prevK = -1
+    For i = 1 To n
+        If keys(i) < 1E+29 Then
+            If prevK < 0 Or keys(i) <> prevK Then groups = groups + 1
+            prevK = keys(i)
+        End If
+    Next i
+
+    ' 出力必要行数
+    Dim needRows As Long
+    needRows = n + groups * gapRows + compGaps + 10
+
+    Dim endRowClear As Long
+    ' ★元の最終行(endRowInput)より下は消さない。足りない分は「行挿入」で確保する
+    Dim outEndRow As Long
+    outEndRow = startRow + needRows - 1
+    
+    Dim clearEnd As Long
+    clearEnd = endRowInput  ' ← もともとデータが存在していた最終行（あなたのコード内で算出しているやつ）
+    
+    If outEndRow > clearEnd Then
+        ' 下の既存データを消さずに下へ押し下げる（削除しない）
+        ws.rows((clearEnd + 1) & ":" & outEndRow).Insert Shift:=xlShiftDown
+        clearEnd = outEndRow
+    End If
+    
+    ' 既存の並び替え対象範囲だけクリア
+    ws.Range(ws.Cells(startRow, cFirst), ws.Cells(clearEnd, cLast)).ClearContents
+
+
+    ' 書き戻し
+    Dim outRow As Long: outRow = startRow
+    Dim groupStart As Long: groupStart = outRow
+    Dim groupKey As Double: groupKey = -1
+    Dim lastComp As String: lastComp = ""
+
+    For i = 1 To n
+        Dim k As Double: k = keys(i)
+
+        ' 日付グループ切替
+        If k < 1E+29 Then
+            If groupKey < 0 Then
+                groupKey = k
+                groupStart = outRow
+                lastComp = ""
+            ElseIf k <> groupKey Then
+                InsertGapAndTotal_v6 ws, groupStart, outRow - 1, outRow, gapRows
+                outRow = outRow + gapRows
+                groupStart = outRow
+                groupKey = k
+                lastComp = ""
+            End If
+
+            ' 会社名切替で1行空け
+            Dim curComp As String
+            curComp = CompanyKey_TextOnly_v6(CStr(rows(i)(1, COL_COMPANY)))
+            If lastComp <> "" And curComp <> "" And curComp <> lastComp Then outRow = outRow + 1
+            lastComp = curComp
+        End If
+
+        ws.Cells(outRow, cFirst).Resize(1, cLast - cFirst + 1).FormulaR1C1 = rows(i)
+        outRow = outRow + 1
+    Next i
+
+    ' 最後のグループ締め
+    If groupKey >= 0 And groupKey < 1E+29 Then
+        InsertGapAndTotal_v6 ws, groupStart, outRow - 1, outRow, gapRows
+    End If
+End Sub
+
+'--- 「空/計/空」を作り、計行にSUM
+Private Sub InsertGapAndTotal_v6(ByVal ws As Worksheet, ByVal groupStart As Long, ByVal groupEnd As Long, ByVal gapStartRow As Long, ByVal gapRows As Long)
+    If gapRows <> 3 Then gapRows = 3
+    Dim totalRow As Long: totalRow = gapStartRow + 1
+
+    ws.Cells(totalRow, "G").NumberFormat = "@"
+    ws.Cells(totalRow, "G").Value = "計"
+
+    If groupEnd >= groupStart Then
+        ws.Cells(totalRow, "H").Formula = "=SUM(H" & groupStart & ":H" & groupEnd & ")"
+    Else
+        ws.Cells(totalRow, "H").Value = ""
+    End If
+    ws.Cells(totalRow, "H").NumberFormat = "0.0"
+End Sub
+
+'========================================================
+' 追記後の整頓（既存は削除しない）
+' recs の中身：recs.Add Array(fpath, CDate(vDue), vAMPM, vCompany, vQty, vCode, vWeight)
+'========================================================
+Public Sub IntegrateRecords_KeepExisting(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal recs As Collection, ByVal baseDate As Date)
+    If ws Is Nothing Then Exit Sub
+    If recs Is Nothing Then Exit Sub
+    If recs.Count = 0 Then Exit Sub
+
+    Dim n As Long: n = recs.Count
+    Dim arr() As Variant
+    ReDim arr(1 To n, 1 To 8) ' 1:path 2:dueDate 3:ampm 4:company 5:qty 6:code 7:weight 8:companyKey
+
+    Dim i As Long
+    For i = 1 To n
+        Dim v As Variant
+        v = recs(i)
+
+        arr(i, 1) = CStr(v(0))
+        arr(i, 2) = CDate(v(1))
+        arr(i, 3) = CStr(v(2))
+        arr(i, 4) = CStr(v(3))
+        arr(i, 5) = CStr(v(4))
+        arr(i, 6) = CStr(v(5))
+        arr(i, 7) = v(6)
+        arr(i, 8) = IR_CompanyKey(CStr(v(3)))
+    Next i
+
+    ' 日付→会社名キーで整列して投入
+    IR_QSortRec arr, 1, n
+
+    For i = 1 To n
+        IR_InsertOne ws, dataStartRow, CDate(arr(i, 2)), baseDate, _
+                     CStr(arr(i, 3)), CStr(arr(i, 4)), CStr(arr(i, 5)), CStr(arr(i, 6)), arr(i, 7)
+    Next i
+End Sub
+
+'========================================================
+' 1件を「日付ブロック」に差し込み（既存は消さない）
+'========================================================
+Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal dueDate As Date, ByVal baseDate As Date, _
+                         ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant)
+
+    Dim md As String
+    md = Format$(dueDate, "m/d")
+
+    Dim startRow As Long
+    startRow = IR_FindBlockStart(ws, dataStartRow, md)
+
+    If startRow = 0 Then
+        ' ブロックが無い → 日付順の位置に新規ブロックを作る
+        Dim insRow As Long
+        insRow = IR_FindInsertRowForNewDate(ws, dataStartRow, dueDate, baseDate)
+        startRow = IR_CreateNewDateBlock(ws, insRow, md, dueDate)
+    End If
+
+    ' その日付ブロックの「計」行を取得（無いなら作る）
+    Dim totalRow As Long
+    totalRow = IR_FindTotalRow(ws, startRow, md)
+    If totalRow = 0 Then
+        totalRow = IR_EnsureTotalRow(ws, startRow, md)
+    End If
+
+    ' 会社名キー（英数字無視）
+    Dim keyNew As String
+    keyNew = IR_CompanyKey(company)
+
+    ' 同じ会社があるならその直後へ
+    Dim lastSame As Long
+    lastSame = IR_FindLastSameCompany(ws, startRow, totalRow - 1, keyNew)
+
+    Dim insertAt As Long
+    If lastSame > 0 Then
+        insertAt = lastSame + 1
+    Else
+        ' 同会社が無い → 計の直前へ（会社が変わるなら1行空ける）
+        insertAt = totalRow
+
+        ' 直前がデータ行で会社が違うなら、空行を1行入れてから差し込む
+        Dim prevData As Long
+        prevData = IR_FindPrevDataRow(ws, totalRow - 1, startRow)
+        If prevData > 0 Then
+            Dim keyPrev As String
+            keyPrev = IR_CompanyKey(CStr(ws.Cells(prevData, "E").Value2))
+            If (keyPrev <> "") And (keyPrev <> keyNew) Then
+                If IR_IsRowBlank(ws, insertAt - 1) = False Then
+                    ws.rows(insertAt).Insert Shift:=xlShiftDown
+                    insertAt = insertAt + 1
+                End If
+            End If
+        End If
+    End If
+
+    ' 行を挿入して書き込み（既存は消さない）
+    ws.rows(insertAt).Insert Shift:=xlShiftDown
+
+    IR_WriteDataRow ws, insertAt, md, dueDate, ampm, company, qty, vCode, weight
+
+    ' 計行を更新（位置がズレるので取り直す）
+    startRow = IR_FindBlockStart(ws, dataStartRow, md)
+    totalRow = IR_FindTotalRow(ws, startRow, md)
+    If totalRow > 0 Then IR_UpdateTotal ws, startRow, totalRow
+End Sub
+
+'========================================================
+' 書き込み
+'========================================================
+Private Sub IR_WriteDataRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As String, ByVal dueDate As Date, _
+                            ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant)
+    ' A列の既存ルールがある場合は空のままでもOK。必要なら "5m"
+    If Len(Trim$(CStr(ws.Cells(r, "A").Value2))) = 0 Then ws.Cells(r, "A").Value = "5m"
+
+    ws.Cells(r, "B").Value = md
+    ws.Cells(r, "C").Value = IR_JpDow(dueDate)  ' "(月)" 等
+    ws.Cells(r, "D").Value = ampm
+    ws.Cells(r, "E").Value = company
+    ws.Cells(r, "F").Value = qty
+    ws.Cells(r, "G").Value = vCode
+    ws.Cells(r, "H").Value = weight
+End Sub
+
+Private Sub IR_UpdateTotal(ByVal ws As Worksheet, ByVal startRow As Long, ByVal totalRow As Long)
+    ws.Cells(totalRow, "G").Value = "計"
+    ws.Cells(totalRow, "H").Formula = "=SUM(H" & startRow & ":H" & (totalRow - 1) & ")"
+End Sub
+
+'========================================================
+' 日付ブロック作成（新規）
+' 1行データ + （空/計/空）の3行を作る
+'========================================================
+Private Function IR_CreateNewDateBlock(ByVal ws As Worksheet, ByVal insertRow As Long, ByVal md As String, ByVal dueDate As Date) As Long
+    If insertRow < 5 Then insertRow = 5
+
+    ' データ行 + 空 + 計 + 空
+    ws.rows(insertRow).Resize(4).Insert Shift:=xlShiftDown
+
+    ' データ行は後で入れるのでここでは日付だけ（startRowとして返す）
+    ws.Cells(insertRow, "B").Value = md
+    ws.Cells(insertRow, "C").Value = IR_JpDow(dueDate)
+
+    ' 計行
+    ws.Cells(insertRow + 2, "G").Value = "計"
+    ws.Cells(insertRow + 2, "H").Formula = "=SUM(H" & insertRow & ":H" & (insertRow + 1) & ")"
+
+    IR_CreateNewDateBlock = insertRow
+End Function
+
+'========================================================
+' ブロック探索/作成
+'========================================================
+Private Function IR_FindBlockStart(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal md As String) As Long
+    Dim lastRow As Long
+    lastRow = LastUsedRowValues_NoTemplate(ws, "A", "H")
+    If lastRow < dataStartRow Then Exit Function
+
+    Dim r As Long
+    For r = dataStartRow To lastRow
+        If Trim$(CStr(ws.Cells(r, "B").Value2)) = md Then
+            ' 「計」行ではない想定（Bは通常空だが念のため）
+            IR_FindBlockStart = r
+            Exit Function
+        End If
+    Next r
+End Function
+
+Private Function IR_FindTotalRow(ByVal ws As Worksheet, ByVal startRow As Long, ByVal md As String) As Long
+    Dim lastRow As Long
+    lastRow = LastUsedRowValues_NoTemplate(ws, "A", "H")
+    If lastRow < startRow Then Exit Function
+
+    Dim r As Long
+    For r = startRow To lastRow
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then
+            IR_FindTotalRow = r
+            Exit Function
+        End If
+        ' 次の日付に入ったら打ち切り（計が無いケース）
+        If r > startRow Then
+            Dim b As String: b = Trim$(CStr(ws.Cells(r, "B").Value2))
+            If IR_LooksLikeMD(b) Then
+                If b <> md Then Exit Function
+            End If
+        End If
+    Next r
+End Function
+
+Private Function IR_EnsureTotalRow(ByVal ws As Worksheet, ByVal startRow As Long, ByVal md As String) As Long
+    ' 計が無い場合：ブロック末尾に（空/計/空）を足す
+    Dim lastRow As Long
+    lastRow = LastUsedRowValues_NoTemplate(ws, "A", "H")
+    If lastRow < startRow Then lastRow = startRow
+
+    ' 次の日付開始行の直前に挿入（見つからなければ末尾）
+    Dim ins As Long: ins = lastRow + 1
+    Dim r As Long
+    For r = startRow To lastRow
+        Dim b As String: b = Trim$(CStr(ws.Cells(r, "B").Value2))
+        If IR_LooksLikeMD(b) And b <> md Then
+            ins = r
+            Exit For
+        End If
+    Next r
+
+    ws.rows(ins).Resize(3).Insert Shift:=xlShiftDown
+    ws.Cells(ins + 1, "G").Value = "計"
+    ws.Cells(ins + 1, "H").Formula = "=SUM(H" & startRow & ":H" & (ins) & ")"
+
+    IR_EnsureTotalRow = ins + 1
+End Function
+
+Private Function IR_FindInsertRowForNewDate(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal targetDate As Date, ByVal baseDate As Date) As Long
+    Dim lastRow As Long
+    lastRow = LastUsedRowValues_NoTemplate(ws, "A", "H")
+    If lastRow < dataStartRow Then
+        IR_FindInsertRowForNewDate = dataStartRow
+        Exit Function
+    End If
+
+    Dim r As Long
+    For r = dataStartRow To lastRow
+        Dim md As String
+        md = Trim$(CStr(ws.Cells(r, "B").Value2))
+        If IR_LooksLikeMD(md) Then
+            Dim d As Date
+            d = IR_MDToDate(md, baseDate)
+            If d > targetDate Then
+                IR_FindInsertRowForNewDate = r
+                Exit Function
+            End If
+        End If
+    Next r
+
+    IR_FindInsertRowForNewDate = lastRow + 1
+End Function
+
+'========================================================
+' 会社名（英数字無視）・同社探索
+'========================================================
+Private Function IR_CompanyKey(ByVal s As String) As String
+    Dim t As String: t = CStr(s)
+
+    ' 半角/全角英数字を削除
+    Dim i As Long, ch As String, code As Long, out As String
+    out = ""
+    For i = 1 To Len(t)
+        ch = Mid$(t, i, 1)
+        code = AscW(ch)
+
+        ' 半角0-9A-Za-z
+        If (code >= 48 And code <= 57) Or (code >= 65 And code <= 90) Or (code >= 97 And code <= 122) Then
+            ' skip
+        ' 全角０-９
+        ElseIf (code >= &HFF10 And code <= &HFF19) Then
+            ' skip
+        ' 全角Ａ-Ｚ ａ-ｚ
+        ElseIf (code >= &HFF21 And code <= &HFF3A) Or (code >= &HFF41 And code <= &HFF5A) Then
+            ' skip
+        ElseIf ch = " " Or ch = "　" Or ch = "(" Or ch = ")" Or ch = "（" Or ch = "）" Then
+            ' skip
+        Else
+            out = out & ch
+        End If
+    Next i
+
+    IR_CompanyKey = Trim$(out)
+End Function
+
+Private Function IR_FindLastSameCompany(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long, ByVal keyNew As String) As Long
+    Dim r As Long
+    For r = r2 To r1 Step -1
+        If IR_IsRowBlank(ws, r) Then GoTo CONT
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then GoTo CONT
+
+        Dim key As String
+        key = IR_CompanyKey(CStr(ws.Cells(r, "E").Value2))
+        If key = keyNew And key <> "" Then
+            IR_FindLastSameCompany = r
+            Exit Function
+        End If
+CONT:
+    Next r
+End Function
+
+Private Function IR_FindPrevDataRow(ByVal ws As Worksheet, ByVal fromRow As Long, ByVal minRow As Long) As Long
+    Dim r As Long
+    For r = fromRow To minRow Step -1
+        If IR_IsRowBlank(ws, r) Then GoTo CONT
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then GoTo CONT
+        IR_FindPrevDataRow = r
+        Exit Function
+CONT:
+    Next r
+End Function
+
+Private Function IR_IsRowBlank(ByVal ws As Worksheet, ByVal r As Long) As Boolean
+    ' B～Hが全部空なら空行扱い
+    Dim c As Variant
+    For Each c In Array("B", "C", "D", "E", "F", "G", "H")
+        If Len(Trim$(CStr(ws.Cells(r, CStr(c)).Value2))) > 0 Then Exit Function
+    Next c
+    IR_IsRowBlank = True
+End Function
+
+'========================================================
+' 日付 m/d の判定・変換（年跨ぎは baseDate を基準）
+'========================================================
+Private Function IR_LooksLikeMD(ByVal s As String) As Boolean
+    s = Trim$(s)
+    If InStr(s, "/") = 0 Then Exit Function
+    Dim a() As String
+    a = Split(s, "/")
+    If UBound(a) <> 1 Then Exit Function
+    If Not IsNumeric(a(0)) Then Exit Function
+    If Not IsNumeric(a(1)) Then Exit Function
+    IR_LooksLikeMD = True
+End Function
+
+Private Function IR_MDToDate(ByVal md As String, ByVal baseDate As Date) As Date
+    Dim a() As String
+    a = Split(Trim$(md), "/")
+
+    Dim m As Long: m = CLng(Val(a(0)))
+    Dim d As Long: d = CLng(Val(a(1)))
+
+    Dim y As Long: y = Year(baseDate)
+    ' 11月/12月運用で「月が小さい=翌年」扱い
+    If Month(baseDate) >= 11 Then
+        If m < Month(baseDate) Then y = y + 1
+    End If
+
+    IR_MDToDate = DateSerial(y, m, d)
+End Function
+
+Private Function IR_JpDow(ByVal dt As Date) As String
+    Dim w As Long
+    w = Weekday(dt, vbSunday) ' 1=日..7=土
+    IR_JpDow = "(" & Choose(w, "日", "月", "火", "水", "木", "金", "土") & ")"
+End Function
+
+'========================================================
+' 並べ替え（dueDate → companyKey）
+'========================================================
+Private Sub IR_QSortRec(ByRef a() As Variant, ByVal first As Long, ByVal last As Long)
+    Dim i As Long, j As Long
+    i = first: j = last
+
+    Dim pDate As Date
+    Dim pKey As String
+    pDate = CDate(a((first + last) \ 2, 2))
+    pKey = CStr(a((first + last) \ 2, 8))
+
+    Do While i <= j
+        Do While IR_CompareRec(a, i, pDate, pKey) < 0
+            i = i + 1
+        Loop
+        Do While IR_CompareRec(a, j, pDate, pKey) > 0
+            j = j - 1
+        Loop
+
+        If i <= j Then
+            IR_SwapRow a, i, j
+            i = i + 1
+            j = j - 1
+        End If
+    Loop
+
+    If first < j Then IR_QSortRec a, first, j
+    If i < last Then IR_QSortRec a, i, last
+End Sub
+
+Private Function IR_CompareRec(ByRef a() As Variant, ByVal idx As Long, ByVal pDate As Date, ByVal pKey As String) As Long
+    Dim d As Date: d = CDate(a(idx, 2))
+    If d < pDate Then
+        IR_CompareRec = -1
+        Exit Function
+    ElseIf d > pDate Then
+        IR_CompareRec = 1
+        Exit Function
+    End If
+
+    Dim k As String: k = CStr(a(idx, 8))
+    If k < pKey Then
+        IR_CompareRec = -1
+    ElseIf k > pKey Then
+        IR_CompareRec = 1
+    Else
+        IR_CompareRec = 0
+    End If
+End Function
+
+Private Sub IR_SwapRow(ByRef a() As Variant, ByVal i As Long, ByVal j As Long)
+    If i = j Then Exit Sub
+    Dim c As Long
+    For c = 1 To 8
+        Dim t As Variant
+        t = a(i, c)
+        a(i, c) = a(j, c)
+        a(j, c) = t
+    Next c
+End Sub
+
+'--- 行が見た目上「何か入っている」か（結合セルも考慮）
+' 見た目(Text)で「何か表示されている」行か判定（結合セルも考慮）
+Private Function RowHasVisibleValue_v6(ByVal ws As Worksheet, ByVal r As Long, ByVal cFirst As Long, ByVal cLast As Long) As Boolean
+    Dim c As Long
+    For c = cFirst To cLast
+        Dim cell As Range: Set cell = ws.Cells(r, c)
+
+        ' ★Value2ではなくText（表示）を見る
+        If Len(Trim$(CStr(cell.text))) > 0 Then
+            RowHasVisibleValue_v6 = True
+            Exit Function
+        End If
+
+        If cell.MergeCells Then
+            Dim tl As Range: Set tl = cell.MergeArea.Cells(1, 1)
+            If Len(Trim$(CStr(tl.text))) > 0 Then
+                RowHasVisibleValue_v6 = True
+                Exit Function
+            End If
+        End If
+    Next c
+    RowHasVisibleValue_v6 = False
+End Function
+
+
+'--- 2D配列のrr行目を 1×N の2Dに
+Private Function GetRow2D_v6(ByVal a As Variant, ByVal rr As Long) As Variant
+    Dim c As Long, n As Long
+    n = UBound(a, 2)
+    Dim rowArr() As Variant
+    ReDim rowArr(1 To 1, 1 To n)
+    For c = 1 To n
+        rowArr(1, c) = a(rr, c)
+    Next c
+    GetRow2D_v6 = rowArr
+End Function
+
+'--- 最終行検出
+Private Function LastUsedRowAny_v6(ByVal ws As Worksheet, ByVal firstCol As String, ByVal lastCol As String) As Long
+    Dim f As Range
+    On Error Resume Next
+    Set f = ws.Range(firstCol & ":" & lastCol).Find(What:="*", LookIn:=xlFormulas, LookAt:=xlPart, _
+                                                    SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+    On Error GoTo 0
+    If f Is Nothing Then
+        LastUsedRowAny_v6 = 0
+    Else
+        LastUsedRowAny_v6 = f.row
+    End If
+End Function
+
+Private Function LastUsedRowValues_NoTemplate(ByVal ws As Worksheet, ByVal colFirst As String, ByVal colLast As String) As Long
+    Dim rng As Range: Set rng = ws.Range(colFirst & ":" & colLast)
+    Dim f As Range
+    Set f = rng.Find(What:="*", After:=rng.Cells(1, 1), LookIn:=xlValues, LookAt:=xlPart, _
+                     SearchOrder:=xlByRows, SearchDirection:=xlPrevious, MatchCase:=False)
+    If f Is Nothing Then LastUsedRowValues_NoTemplate = 0 Else LastUsedRowValues_NoTemplate = f.row
+End Function
+
+'--- 日付っぽいか
+Private Function IsDueLike_v6(ByVal v As Variant) As Boolean
+    If IsDate(v) Then
+        IsDueLike_v6 = True
+    ElseIf IsNumeric(v) Then
+        IsDueLike_v6 = (CDbl(v) >= 20000 And CDbl(v) <= 90000)
+    Else
+        Dim s As String: s = Trim$(CStr(v))
+        IsDueLike_v6 = (s Like "#*/#*" Or s Like "####")
+    End If
+End Function
+
+'--- 年跨ぎキー
+Private Function DueKey_WrapYear_v6(ByVal v As Variant, ByVal baseDate As Date) As Double
+    Dim d As Variant
+    d = NormalizeDueDate_WrapYear_v6(v, baseDate)
+    If IsDate(d) Then
+        DueKey_WrapYear_v6 = CDbl(DateValue(CDate(d)))
+    Else
+        DueKey_WrapYear_v6 = 1E+30
+    End If
+End Function
+
+'--- 日付正規化＋月が base月より小さければ翌年
+Private Function NormalizeDueDate_WrapYear_v6(ByVal v As Variant, ByVal baseDate As Date) As Variant
+    On Error GoTo EH
+    Dim d As Date
+
+    If IsDate(v) Then
+        d = DateValue(CDate(v))
+        GoTo ADJ
+    End If
+
+    If IsNumeric(v) Then
+        d = DateSerial(1899, 12, 30) + CDbl(v)
+        d = DateValue(d)
+        GoTo ADJ
+    End If
+
+    Dim s As String: s = Trim$(CStr(v))
+    If s = "" Then GoTo EH
+    s = Replace(s, "-", "/")
+
+    Dim p As Variant: p = Split(s, "/")
+    If UBound(p) = 1 And IsNumeric(p(0)) And IsNumeric(p(1)) Then
+        d = DateSerial(Year(baseDate), CLng(p(0)), CLng(p(1)))
+        GoTo ADJ
+    End If
+
+EH:
+    NormalizeDueDate_WrapYear_v6 = ""
+    Exit Function
+
+ADJ:
+    If Year(d) = Year(baseDate) Then
+        If Month(d) < Month(baseDate) Then d = DateSerial(Year(d) + 1, Month(d), Day(d))
+    End If
+    NormalizeDueDate_WrapYear_v6 = d
+End Function
+
+'--- 会社名キー：英数字（半角/全角）を無視して比較
+Private Function CompanyKey_TextOnly_v6(ByVal s As String) As String
+    s = Trim$(s)
+    s = Replace(s, " ", "")
+    s = Replace(s, ChrW(&H3000), "")
+
+    Dim i As Long, ch As String, code As Long, out As String
+    out = ""
+    For i = 1 To Len(s)
+        ch = Mid$(s, i, 1)
+        code = AscW(ch): If code < 0 Then code = code + 65536
+        If IsAlnumHalfOrFull_v6(code) Then
+            'skip
+        Else
+            out = out & ch
+        End If
+    Next i
+    CompanyKey_TextOnly_v6 = out
+End Function
+
+Private Function IsAlnumHalfOrFull_v6(ByVal code As Long) As Boolean
+    If (code >= 48 And code <= 57) Or (code >= 65 And code <= 90) Or (code >= 97 And code <= 122) Then
+        IsAlnumHalfOrFull_v6 = True: Exit Function
+    End If
+    If (code >= &HFF10 And code <= &HFF19) Or (code >= &HFF21 And code <= &HFF3A) Or (code >= &HFF41 And code <= &HFF5A) Then
+        IsAlnumHalfOrFull_v6 = True: Exit Function
+    End If
+    IsAlnumHalfOrFull_v6 = False
+End Function
+
+'--- QuickSort（(key, seq) 昇順）
+Private Sub QuickSortRows2_v6(ByRef keys() As Double, ByRef seq() As Long, ByRef rows() As Variant, ByVal lo As Long, ByVal hi As Long)
+    Dim i As Long, j As Long
+    Dim pK As Double, pS As Long
+    Dim tK As Double, tS As Long, tR As Variant
+
+    i = lo: j = hi
+    pK = keys((lo + hi) \ 2)
+    pS = seq((lo + hi) \ 2)
+
+    Do While i <= j
+        Do While (keys(i) < pK) Or (keys(i) = pK And seq(i) < pS): i = i + 1: Loop
+        Do While (keys(j) > pK) Or (keys(j) = pK And seq(j) > pS): j = j - 1: Loop
+        If i <= j Then
+            tK = keys(i): keys(i) = keys(j): keys(j) = tK
+            tS = seq(i):  seq(i) = seq(j):   seq(j) = tS
+            tR = rows(i): rows(i) = rows(j): rows(j) = tR
+            i = i + 1: j = j - 1
+        End If
+    Loop
+
+    If lo < j Then QuickSortRows2_v6 keys, seq, rows, lo, j
+    If i < hi Then QuickSortRows2_v6 keys, seq, rows, i, hi
+End Sub
+
 ' 会社名比較用キー：英字・数字（半角/全角）を無視し、それ以外の文字だけで比較
 Private Function CompanyKey_TextOnly(ByVal s As String) As String
     s = Trim$(s)
@@ -2673,17 +3595,17 @@ Public Sub CloseTableFrameAtEnd(ByVal ws As Worksheet, ByVal startRow As Long, _
     ' 左右の外枠
     With rngAll.Borders(xlEdgeLeft)
         .LineStyle = xlContinuous
-        .Weight = xlMedium
+        .weight = xlMedium
     End With
     With rngAll.Borders(xlEdgeRight)
         .LineStyle = xlContinuous
-        .Weight = xlMedium
+        .weight = xlMedium
     End With
 
     ' 最終行の下枠（表を閉じる）
     With ws.Range(firstCol & lastRow & ":" & lastCol & lastRow).Borders(xlEdgeBottom)
         .LineStyle = xlContinuous
-        .Weight = xlMedium
+        .weight = xlMedium
     End With
 End Sub
 
@@ -2701,19 +3623,19 @@ Public Sub ApplyThinFrameFromRow5ToEnd(ByVal ws As Worksheet, _
 
     With rng.Borders(xlEdgeLeft)
         .LineStyle = xlContinuous
-        .Weight = xlThin
+        .weight = xlThin
     End With
     With rng.Borders(xlEdgeRight)
         .LineStyle = xlContinuous
-        .Weight = xlThin
+        .weight = xlThin
     End With
     With rng.Borders(xlEdgeTop)
         .LineStyle = xlContinuous
-        .Weight = xlThin
+        .weight = xlThin
     End With
     With rng.Borders(xlEdgeBottom)
         .LineStyle = xlContinuous
-        .Weight = xlThin
+        .weight = xlThin
     End With
 End Sub
 
@@ -2780,7 +3702,7 @@ Public Sub ApplyBorderLayoutFromTemplate(ByVal ws As Worksheet, _
     ' B～最終列は点線
     With ws.Range(ws.Cells(startRow, cFirst + 1), ws.Cells(startRow, cLast)).Borders(xlEdgeTop)
         .Color = topColor
-        .Weight = xlThin
+        .weight = xlThin
         .LineStyle = xlDot
     End With
 
@@ -2798,7 +3720,7 @@ Public Sub ApplyBorderLayoutFromTemplate(ByVal ws As Worksheet, _
 
         With ws.Range(ws.Cells(r, cFirst + 1), ws.Cells(r, cLast)).Borders(xlEdgeBottom)
             .Color = baseColor
-            .Weight = xlThin
+            .weight = xlThin
             .LineStyle = xlDot
         End With
     Next r
@@ -2807,7 +3729,7 @@ Public Sub ApplyBorderLayoutFromTemplate(ByVal ws As Worksheet, _
     If lastTotalRow > 0 Then
         With ws.Range(ws.Cells(lastTotalRow + 1, cFirst + 1), ws.Cells(lastTotalRow + 1, cLast)).Borders(xlEdgeBottom)
             .Color = baseColor
-            .Weight = xlThin
+            .weight = xlThin
             .LineStyle = xlContinuous
         End With
     End If
@@ -2819,7 +3741,7 @@ End Sub
 Private Sub CopyBorderStyle(ByVal src As Border, ByVal dst As Border)
     On Error Resume Next
     dst.LineStyle = src.LineStyle
-    dst.Weight = src.Weight
+    dst.weight = src.weight
     dst.Color = src.Color
     On Error GoTo 0
 End Sub
@@ -2833,7 +3755,7 @@ Private Sub ForceDottedVerticalBothSides(ByVal ws As Worksheet, ByVal startRow A
     ' 左側（B|C の境界）
     With ws.Range(ws.Cells(startRow, col), ws.Cells(endRow, col)).Borders(xlEdgeLeft)
         .LineStyle = xlDot
-        .Weight = xlThin
+        .weight = xlThin
         On Error Resume Next
         .Color = ws.Cells(templateRow, col).Borders(xlEdgeLeft).Color
         On Error GoTo 0
@@ -2842,10 +3764,399 @@ Private Sub ForceDottedVerticalBothSides(ByVal ws As Worksheet, ByVal startRow A
     ' 右側（C|D の境界）
     With ws.Range(ws.Cells(startRow, col), ws.Cells(endRow, col)).Borders(xlEdgeRight)
         .LineStyle = xlDot
-        .Weight = xlThin
+        .weight = xlThin
         On Error Resume Next
         .Color = ws.Cells(templateRow, col).Borders(xlEdgeRight).Color
         On Error GoTo 0
     End With
 End Sub
+
+'========================================================
+' 既存行は一切削除しない
+' - newStartRow:newEndRow（＝今回追記した範囲）だけを読み取り
+' - その範囲は「Deleteしない」で ClearContents（重複防止）
+' - データは既存の日付ブロックへ挿入（同日があれば計の直前）
+' - 全計(SUM)を再計算
+'========================================================
+Public Sub v7_IntegrateNewRows_KeepExisting_NoDelete(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal lastColLetter As String, _
+                                                     ByVal newStartRow As Long, ByVal newEndRow As Long, ByVal baseDate As Date)
+
+    If newEndRow < newStartRow Then Exit Sub
+    If newStartRow < dataStartRow Then Exit Sub ' 安全装置
+
+    Dim cFirst As Long: cFirst = ws.Range("A1").Column
+    Dim cLast As Long:  cLast = ws.Range(lastColLetter & "1").Column
+    Dim nCols As Long:  nCols = cLast - cFirst + 1
+
+    '--- 新規追記範囲を取得（値として）
+    Dim src As Variant
+    src = ws.Range(ws.Cells(newStartRow, cFirst), ws.Cells(newEndRow, cLast)).Value2
+
+    '--- 先に「内容だけ」消す（行は消さない＝既存がズレない）
+    ws.Range(ws.Cells(newStartRow, cFirst), ws.Cells(newEndRow, cLast)).ClearContents
+
+    '--- 新規レコード化
+    Dim m As Long: m = 0
+    Dim recKey() As Double, recSeq() As Long, recVals() As Variant, recCompKey() As String
+
+    Dim r As Long
+    For r = 1 To UBound(src, 1)
+        If v7_RowAllBlank2D(src, r) Then GoTo CONT
+
+        Dim sheetRow As Long: sheetRow = newStartRow + r - 1
+
+        ' B/C/Eは「表示」で確定（数式/通貨に左右されない）
+        Dim md As String, dow As String, comp As String
+        md = Trim$(ws.Cells(sheetRow, "B").text)
+        dow = Trim$(ws.Cells(sheetRow, "C").text)
+        comp = Trim$(ws.Cells(sheetRow, "E").text)
+
+        Dim k As Double
+        k = v7_DueKeyFromMD(md, baseDate)
+        If k >= 1E+29 Then GoTo CONT
+
+        m = m + 1
+        ReDim Preserve recKey(1 To m)
+        ReDim Preserve recSeq(1 To m)
+        ReDim Preserve recVals(1 To m)
+        ReDim Preserve recCompKey(1 To m)
+
+        recKey(m) = k
+        recSeq(m) = m
+
+        Dim oneRow() As Variant
+        oneRow = v7_GetRow1D(src, r, nCols)
+
+        oneRow(2) = v7_NormalizeMD(md) 'B
+        oneRow(3) = dow                'C
+        oneRow(5) = comp               'E
+
+        recVals(m) = oneRow
+        recCompKey(m) = v7_CompanyKey_TextOnly(comp)
+CONT:
+    Next r
+
+    If m = 0 Then Exit Sub
+
+    '--- 日付順にソート
+    v7_QuickSortRecords recKey, recSeq, recVals, recCompKey, 1, m
+
+    '--- 1件ずつ挿入（既存は消さない）
+    Dim i As Long
+    For i = 1 To m
+        v7_InsertOneRowIntoBlocks ws, dataStartRow, lastColLetter, recVals(i), recKey(i), recCompKey(i), baseDate
+    Next i
+
+    '--- 計(SUM)を作り直す
+    v7_RebuildAllTotals ws, dataStartRow, lastColLetter
+End Sub
+
+'========================================================
+' 1件を既存ブロックへ挿入（既存は消さない）
+'========================================================
+Private Sub v7_InsertOneRowIntoBlocks(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal lastColLetter As String, _
+                                     ByVal rowVals As Variant, ByVal targetKey As Double, ByVal targetCompKey As String, ByVal baseDate As Date)
+
+    Dim cFirst As Long: cFirst = ws.Range("A1").Column
+    Dim cLast As Long:  cLast = ws.Range(lastColLetter & "1").Column
+
+    Dim foundTotalRow As Long, foundGroupStart As Long, insertRow As Long
+    v7_FindGroupOrInsertPos ws, dataStartRow, lastColLetter, targetKey, baseDate, foundTotalRow, foundGroupStart, insertRow
+
+    If foundTotalRow > 0 Then
+        ' 既存同日：計の直前（空行）に入れる
+        Dim ins As Long
+        ins = foundTotalRow - 1
+
+        ' 会社名が直前と違うなら1行空ける（英数字無視キー比較）
+        Dim prevCompKey As String
+        prevCompKey = v7_FindPrevCompanyKey(ws, foundGroupStart, ins - 1)
+        If prevCompKey <> "" And targetCompKey <> "" And prevCompKey <> targetCompKey Then
+            ws.rows(ins).Insert Shift:=xlShiftDown
+            ins = ins + 1
+            foundTotalRow = foundTotalRow + 1
+        End If
+
+        ws.rows(ins).Insert Shift:=xlShiftDown
+        v7_WriteRowValues ws, ins, cFirst, cLast, rowVals
+
+    Else
+        ' 新規日付：その位置に新ブロック（データ + 空/計/空）
+        ' insertRow に 4行挿入：data / blank / total / blank
+        ws.rows(insertRow & ":" & insertRow + 3).Insert Shift:=xlShiftDown
+
+        v7_WriteRowValues ws, insertRow, cFirst, cLast, rowVals
+
+        ' 計行を作る（SUMは後で全再計算するが、表示用に最低限入れる）
+        ws.Cells(insertRow + 2, "G").Value = "計"
+        ws.Cells(insertRow + 2, "H").Formula = "=SUM(H" & insertRow & ":H" & insertRow & ")"
+        ws.Cells(insertRow + 2, "H").NumberFormat = "0.0"
+    End If
+End Sub
+
+'========================================================
+' ブロック探索：
+' - 同日のブロックがあれば totalRow と groupStart を返す
+' - 無ければ、その日付を入れるべき insertRow（次ブロックの先頭 or 末尾+2）を返す
+'========================================================
+Private Sub v7_FindGroupOrInsertPos(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal lastColLetter As String, _
+                                   ByVal targetKey As Double, ByVal baseDate As Date, _
+                                   ByRef outTotalRow As Long, ByRef outGroupStart As Long, ByRef outInsertRow As Long)
+
+    Dim lastRow As Long
+    lastRow = v7_LastUsedRowAny(ws, "A", lastColLetter)
+    If lastRow < dataStartRow Then
+        outTotalRow = 0: outGroupStart = 0: outInsertRow = dataStartRow
+        Exit Sub
+    End If
+
+    Dim prevTotal As Long: prevTotal = 0
+    Dim firstGreaterStart As Long: firstGreaterStart = 0
+    Dim lastTotal As Long: lastTotal = 0
+
+    Dim r As Long
+    For r = dataStartRow To lastRow + 30
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then
+            Dim totalRow As Long: totalRow = r
+            Dim gStart As Long: gStart = IIf(prevTotal > 0, prevTotal + 2, dataStartRow)
+            Dim gEnd As Long: gEnd = totalRow - 2
+            If gEnd < gStart Then GoTo CONT
+
+            Dim md As String: md = v7_FirstDateTextInRange(ws, gStart, gEnd)
+            If md = "" Then GoTo CONT
+
+            Dim k As Double: k = v7_DueKeyFromMD(md, baseDate)
+            If k < 1E+29 Then
+                If k = targetKey Then
+                    outTotalRow = totalRow
+                    outGroupStart = gStart
+                    outInsertRow = 0
+                    Exit Sub
+                End If
+                If firstGreaterStart = 0 And k > targetKey Then
+                    firstGreaterStart = gStart
+                End If
+                lastTotal = totalRow
+            End If
+
+            prevTotal = totalRow
+        End If
+CONT:
+    Next r
+
+    outTotalRow = 0
+    outGroupStart = 0
+    If firstGreaterStart > 0 Then
+        outInsertRow = firstGreaterStart
+    ElseIf lastTotal > 0 Then
+        outInsertRow = lastTotal + 2
+    Else
+        outInsertRow = dataStartRow
+    End If
+End Sub
+
+Private Function v7_FirstDateTextInRange(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long) As String
+    Dim r As Long
+    For r = r1 To r2
+        Dim s As String
+        s = Trim$(ws.Cells(r, "B").text)
+        If s <> "" Then
+            v7_FirstDateTextInRange = v7_NormalizeMD(s)
+            Exit Function
+        End If
+    Next r
+    v7_FirstDateTextInRange = ""
+End Function
+
+Private Function v7_FindPrevCompanyKey(ByVal ws As Worksheet, ByVal gStart As Long, ByVal fromRow As Long) As String
+    Dim r As Long
+    For r = fromRow To gStart Step -1
+        Dim s As String: s = Trim$(ws.Cells(r, "E").text)
+        If s <> "" Then
+            v7_FindPrevCompanyKey = v7_CompanyKey_TextOnly(s)
+            Exit Function
+        End If
+    Next r
+    v7_FindPrevCompanyKey = ""
+End Function
+
+'========================================================
+' 計(SUM)を全ブロック作り直す（確実）
+'========================================================
+Private Sub v7_RebuildAllTotals(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal lastColLetter As String)
+    Dim lastRow As Long
+    lastRow = v7_LastUsedRowAny(ws, "A", lastColLetter)
+    If lastRow < dataStartRow Then Exit Sub
+
+    Dim prevTotal As Long: prevTotal = 0
+    Dim r As Long
+    For r = dataStartRow To lastRow + 30
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then
+            Dim totalRow As Long: totalRow = r
+            Dim gStart As Long: gStart = IIf(prevTotal > 0, prevTotal + 2, dataStartRow)
+            Dim gEnd As Long: gEnd = totalRow - 2
+
+            If gEnd >= gStart Then
+                ws.Cells(totalRow, "H").Formula = "=SUM(H" & gStart & ":H" & gEnd & ")"
+                ws.Cells(totalRow, "H").NumberFormat = "0.0"
+            End If
+            prevTotal = totalRow
+        End If
+    Next r
+End Sub
+
+'========================================================
+' 値の書き込み（A..lastCol）
+'========================================================
+Private Sub v7_WriteRowValues(ByVal ws As Worksheet, ByVal rowNo As Long, ByVal cFirst As Long, ByVal cLast As Long, ByVal rowVals As Variant)
+    Dim n As Long: n = cLast - cFirst + 1
+    Dim arr() As Variant
+    ReDim arr(1 To 1, 1 To n)
+
+    Dim i As Long
+    For i = 1 To n
+        arr(1, i) = rowVals(i)
+    Next i
+
+    ws.Cells(rowNo, cFirst).Resize(1, n).Value2 = arr
+
+    ' 日付(B)は文字として固定（年無し m/d）
+    ws.Cells(rowNo, "B").NumberFormat = "@"
+    ws.Cells(rowNo, "B").Value = CStr(rowVals(2))
+
+    ' 曜日(C)も文字
+    ws.Cells(rowNo, "C").NumberFormat = "@"
+End Sub
+
+'========================================================
+' 日付キー（B列 "m/d" を baseDate 基準で年跨ぎ）
+'========================================================
+Private Function v7_DueKeyFromMD(ByVal mdText As String, ByVal baseDate As Date) As Double
+    mdText = v7_NormalizeMD(mdText)
+    If mdText = "" Then v7_DueKeyFromMD = 1E+30: Exit Function
+
+    Dim p() As String: p = Split(mdText, "/")
+    If UBound(p) < 1 Then v7_DueKeyFromMD = 1E+30: Exit Function
+
+    Dim mm As Long, dd As Long
+    mm = CLng(Val(p(0)))
+    dd = CLng(Val(p(1)))
+    If mm < 1 Or mm > 12 Or dd < 1 Or dd > 31 Then v7_DueKeyFromMD = 1E+30: Exit Function
+
+    Dim yy As Long: yy = Year(baseDate)
+    If mm < Month(baseDate) Then yy = yy + 1
+
+    v7_DueKeyFromMD = CDbl(DateSerial(yy, mm, dd))
+End Function
+
+Private Function v7_NormalizeMD(ByVal s As String) As String
+    s = Trim$(s)
+    s = Replace(s, " ", "")
+    s = Replace(s, ChrW(&H3000), "")
+    s = Replace(s, "-", "/")
+
+    Dim p() As String: p = Split(s, "/")
+    If UBound(p) < 1 Then
+        v7_NormalizeMD = ""
+        Exit Function
+    End If
+
+    Dim mm As Long, dd As Long
+    mm = CLng(Val(p(0)))
+    dd = CLng(Val(p(1)))
+    If mm < 1 Or mm > 12 Or dd < 1 Or dd > 31 Then
+        v7_NormalizeMD = ""
+    Else
+        v7_NormalizeMD = CStr(mm) & "/" & CStr(dd)
+    End If
+End Function
+
+'========================================================
+' 会社名キー：英数字（半角/全角）を無視
+'========================================================
+Private Function v7_CompanyKey_TextOnly(ByVal s As String) As String
+    s = Trim$(s)
+    s = Replace(s, " ", "")
+    s = Replace(s, ChrW(&H3000), "")
+
+    Dim i As Long, ch As String, code As Long, out As String
+    out = ""
+    For i = 1 To Len(s)
+        ch = Mid$(s, i, 1)
+        code = AscW(ch): If code < 0 Then code = code + 65536
+        If v7_IsAlnumHalfOrFull(code) Then
+            'skip
+        Else
+            out = out & ch
+        End If
+    Next i
+    v7_CompanyKey_TextOnly = out
+End Function
+
+Private Function v7_IsAlnumHalfOrFull(ByVal code As Long) As Boolean
+    If (code >= 48 And code <= 57) Or (code >= 65 And code <= 90) Or (code >= 97 And code <= 122) Then
+        v7_IsAlnumHalfOrFull = True: Exit Function
+    End If
+    If (code >= &HFF10 And code <= &HFF19) Or (code >= &HFF21 And code <= &HFF3A) Or (code >= &HFF41 And code <= &HFF5A) Then
+        v7_IsAlnumHalfOrFull = True: Exit Function
+    End If
+    v7_IsAlnumHalfOrFull = False
+End Function
+
+'========================================================
+' 新規レコードソート（key, seq）
+'========================================================
+Private Sub v7_QuickSortRecords(ByRef keys() As Double, ByRef seq() As Long, ByRef vals() As Variant, ByRef compKeys() As String, ByVal lo As Long, ByVal hi As Long)
+    Dim i As Long, j As Long
+    Dim pK As Double, pS As Long
+    Dim tK As Double, tS As Long, tV As Variant, tC As String
+
+    i = lo: j = hi
+    pK = keys((lo + hi) \ 2)
+    pS = seq((lo + hi) \ 2)
+
+    Do While i <= j
+        Do While (keys(i) < pK) Or (keys(i) = pK And seq(i) < pS): i = i + 1: Loop
+        Do While (keys(j) > pK) Or (keys(j) = pK And seq(j) > pS): j = j - 1: Loop
+        If i <= j Then
+            tK = keys(i): keys(i) = keys(j): keys(j) = tK
+            tS = seq(i):  seq(i) = seq(j):   seq(j) = tS
+            tV = vals(i): vals(i) = vals(j): vals(j) = tV
+            tC = compKeys(i): compKeys(i) = compKeys(j): compKeys(j) = tC
+            i = i + 1: j = j - 1
+        End If
+    Loop
+
+    If lo < j Then v7_QuickSortRecords keys, seq, vals, compKeys, lo, j
+    If i < hi Then v7_QuickSortRecords keys, seq, vals, compKeys, i, hi
+End Sub
+
+'========================================================
+' ユーティリティ
+'========================================================
+Public Function v7_LastUsedRowAny(ByVal ws As Worksheet, ByVal firstCol As String, ByVal lastCol As String) As Long
+    Dim f As Range
+    On Error Resume Next
+    Set f = ws.Range(firstCol & ":" & lastCol).Find(What:="*", LookIn:=xlFormulas, LookAt:=xlPart, SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+    On Error GoTo 0
+    If f Is Nothing Then v7_LastUsedRowAny = 0 Else v7_LastUsedRowAny = f.row
+End Function
+
+Private Function v7_RowAllBlank2D(ByVal a As Variant, ByVal r As Long) As Boolean
+    Dim c As Long
+    For c = 1 To UBound(a, 2)
+        If Len(Trim$(CStr(a(r, c)))) > 0 Then Exit Function
+    Next c
+    v7_RowAllBlank2D = True
+End Function
+
+Private Function v7_GetRow1D(ByVal a As Variant, ByVal r As Long, ByVal nCols As Long) As Variant
+    Dim out() As Variant
+    ReDim out(1 To nCols)
+    Dim c As Long
+    For c = 1 To nCols
+        out(c) = a(r, c)
+    Next c
+    v7_GetRow1D = out
+End Function
 
