@@ -950,19 +950,30 @@ Private Function LoadPathsFromCsv_Col4_ByExcel(ByVal csvPath As String, ByVal ha
     arr2d = ws.Range("D" & startRow & ":D" & lastRow).Value2
 
     If openedHere Then wb.Close SaveChanges:=False
-
-    ' 2D→1Dへ
-    Dim n As Long: n = UBound(arr2d, 1)
+    
+    ' 2D→1Dへ（1セル時はValue2が配列にならないので分岐）
     Dim out() As Variant
-    ReDim out(1 To n)
-
-    Dim i As Long
-    For i = 1 To n
-        out(i) = NormalizePathForWindows(CStr(arr2d(i, 1)))
-    Next i
-
+    Dim n As Long, i As Long
+    
+    If IsArray(arr2d) Then
+        n = UBound(arr2d, 1)
+        ReDim out(1 To n)
+        For i = 1 To n
+            out(i) = NormalizePathForWindows(CStr(arr2d(i, 1)))
+        Next i
+    Else
+        Dim one As String: one = NormalizePathForWindows(CStr(arr2d))
+        If Len(Trim$(one)) = 0 Then
+            LoadPathsFromCsv_Col4_ByExcel = Array()
+            Exit Function
+        End If
+        ReDim out(1 To 1)
+        out(1) = one
+    End If
+    
     LoadPathsFromCsv_Col4_ByExcel = out
 End Function
+
 
 Private Function GetWorkbookIfOpen(ByVal fullPath As String) As Workbook
     Dim wb As Workbook
@@ -977,7 +988,7 @@ Private Function GetWorkbookIfOpen(ByVal fullPath As String) As Workbook
     Set GetWorkbookIfOpen = Nothing
 End Function
 
-' \ や ＼ を \ に寄せて存在確認できるようにする（日本環境で超重要）
+' \ や ＼ を \ に寄せて存在確認できるようにする
 Private Function NormalizePathForWindows(ByVal s As String) As String
     s = Replace(s, vbCr, "")
     s = Replace(s, vbLf, "")
@@ -1688,8 +1699,6 @@ End Function
 
 ' kg → t に変換し、小数1桁で四捨五入
 ' ※四捨五入結果が 0.0 になる（かつ元kg>0）場合は 0.1 にする
-' kg → t に変換し、小数1桁で四捨五入
-' ※四捨五入結果が 0.0（かつ元kg>0）なら 0.1 にする
 ' ※ "12.290" を 12,290kg（ドット千区切り）として扱える
 '========================================================
 ' 重量セル（通貨書式・=SUMでもOK）から kg を正しく読み、
