@@ -1,4 +1,5 @@
 Attribute VB_Name = "MarkDelete"
+'V1.0
 '================= 手動クリア用ユーティリティ =================
 Option Explicit
 

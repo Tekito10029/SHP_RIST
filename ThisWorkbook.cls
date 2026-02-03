@@ -7,6 +7,7 @@ Attribute VB_GlobalNameSpace = False
 Attribute VB_Creatable = False
 Attribute VB_PredeclaredId = True
 Attribute VB_Exposed = True
+'V1.1
 Option Explicit
 
 '================ 設定（必要に応じて変更） ================
@@ -212,12 +213,12 @@ End Function
 Private Function EnsureNyukaAfterDate(ByVal s As String) As String
     Dim re As Object: Set re = CreateObject("VBScript.RegExp")
     Dim m As Object, out As String, pos As Long
-    Dim coreDate As String
+    Dim pat As String
     
-    '(月)/(日)  月:1-12  日:1-31（2桁優先）
-    coreDate = "(?:0?[1-9]|1[0-2])[/／](?:3[01]|[12]\d|0?[1-9])"              ' 変種: "\d{1,2}[/／\-.]\d{1,2}"
+    ' 3桁コード + 月/日 を拾う（/ と ／対応、日付は 1-12 / 1-31）
+    pat = "(\d{3,4})((?:0?[1-9]|1[0-2])[/／](?:3[01]|[12]\d|0?[1-9]))"          ' 変種: "\d{1,2}[/／\-.]\d{1,2}"
 
-    re.pattern = coreDate
+    re.Pattern = pat
     re.Global = True
     re.IgnoreCase = False
 
@@ -239,35 +240,55 @@ Private Function EnsureNyukaAfterDate(ByVal s As String) As String
 End Function
 
 ' 「MM/DD入荷」だけを1パスで括弧化。数字は触らない／二重括弧にしない
+' 「MM/DD入荷」だけを括弧化（コードは括弧の外）
 Private Function WrapDateOnly_KeepCode(ByVal s As String, ByVal parL As String, ByVal parR As String) As String
     Dim re As Object: Set re = CreateObject("VBScript.RegExp")
     Dim m As Object, out As String, pos As Long
-    Dim core As String
-    
-    core = "(?:0?[1-9]|1[0-2])[/／](?:3[01]|[12]\d|0?[1-9])入荷"           ' 変種: "\d{1,2}[/／\-.]\d{1,2}入荷"
+    Dim pat As String
 
-    re.pattern = core
+    ' ★末尾のスペースは入れない★
+    ' 3～4桁コード + 月/日入荷（/ と ／対応、日付は 1-12 / 1-31、2桁日優先）
+    pat = "(\d{3,4})((?:0?[1-9]|1[0-2])[/／](?:3[01]|[12]\d|0?[1-9])入荷)"
+
+    re.Pattern = pat
     re.Global = True
     re.IgnoreCase = False
 
     out = "": pos = 1
     For Each m In re.Execute(s)
-        Dim st As Long, en As Long: st = m.FirstIndex + 1: en = st + m.Length - 1
+        Dim st As Long, en As Long
+        st = m.FirstIndex + 1
+        en = st + m.Length - 1
+
+        Dim code As String, dateNyuka As String
+        code = m.SubMatches(0)       ' 401
+        dateNyuka = m.SubMatches(1)  ' 2/3入荷
+
+        ' 日付入荷部分の開始/終了位置（1-based）
+        Dim dateSt As Long, dateEn As Long
+        dateSt = st + Len(code)
+        dateEn = dateSt + Len(dateNyuka) - 1
+
+        ' すでに（ … ）や( … )で囲まれているかを、日付入荷の前後で判定
         Dim chL As String, chR As String
-        chL = PrevNonSpaceChar(s, st)
-        chR = NextNonSpaceChar(s, en)
+        chL = PrevNonSpaceChar(s, dateSt)
+        chR = NextNonSpaceChar(s, dateEn)
 
         If (chL = "（" Or chL = "(") And (chR = "）" Or chR = ")") Then
+            ' 既に括弧済みなら、そのまま
             out = out & Mid$(s, pos, en - pos + 1)
         Else
-            out = out & Mid$(s, pos, st - pos) & parL & m.Value & parR
+            ' コードは外、日付入荷だけ括弧
+            out = out & Mid$(s, pos, st - pos) & code & parL & dateNyuka & parR
         End If
+
         pos = en + 1
     Next
-    out = out & Mid$(s, pos)
 
+    out = out & Mid$(s, pos)
     WrapDateOnly_KeepCode = out
 End Function
+
 
 ' 左側の直近 非空白1文字
 Private Function PrevNonSpaceChar(ByVal s As String, ByVal idx As Long) As String

@@ -1,4 +1,5 @@
 Attribute VB_Name = "PrintRangeSet"
+'V1.0
 Option Explicit
 
 '====ˆóü”ÍˆÍ‚Ì©“®İ’è====
