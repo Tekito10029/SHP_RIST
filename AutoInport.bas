@@ -1,4 +1,5 @@
 Attribute VB_Name = "AutoInport"
+'V_1.1
 Option Explicit
 
 Private gProgTotal As Long
@@ -324,7 +325,7 @@ End Function
 Private Function ExtractDigits(ByVal s As String) As String
     Dim i As Long, ch As String, out As String
     For i = 1 To Len(s)
-        ch = Mid$(s, i, 1)
+        ch = mid$(s, i, 1)
         If ch Like "#" Then out = out & ch
     Next i
     ExtractDigits = out
@@ -464,11 +465,11 @@ Private Function CsvCountColumns(ByVal line As String, ByVal delim As String) As
     End If
 
     For i = 1 To Len(line)
-        ch = Mid$(line, i, 1)
+        ch = mid$(line, i, 1)
 
         If ch = """" Then
             ' "" はエスケープ
-            If inQuotes And i < Len(line) And Mid$(line, i + 1, 1) = """" Then
+            If inQuotes And i < Len(line) And mid$(line, i + 1, 1) = """" Then
                 i = i + 1
             Else
                 inQuotes = Not inQuotes
@@ -495,10 +496,10 @@ Private Function CsvGetFieldDelim(ByVal line As String, ByVal fieldIndex As Long
     End If
 
     For i = 1 To Len(line)
-        ch = Mid$(line, i, 1)
+        ch = mid$(line, i, 1)
 
         If ch = """" Then
-            If inQuotes And i < Len(line) And Mid$(line, i + 1, 1) = """" Then
+            If inQuotes And i < Len(line) And mid$(line, i + 1, 1) = """" Then
                 If idx = fieldIndex Then buf = buf & """"
                 i = i + 1
             Else
@@ -773,7 +774,7 @@ Private Function CleanPath(ByVal s As String) As String
     s = Replace(s, vbTab, "")
     s = Trim$(s)
 
-    If Left$(s, 1) = "=" Then s = Mid$(s, 2)
+    If Left$(s, 1) = "=" Then s = mid$(s, 2)
     s = Trim$(s)
 
     s = Replace(s, """", "")
@@ -786,9 +787,9 @@ Private Function CleanPath(ByVal s As String) As String
 
     Dim low As String: low = LCase$(s)
     If Left$(low, 8) = "file:///" Then
-        s = Replace(Mid$(s, 9), "/", "\")
+        s = Replace(mid$(s, 9), "/", "\")
     ElseIf Left$(low, 7) = "file://" Then
-        s = "\\" & Replace(Mid$(s, 8), "/", "\")
+        s = "\\" & Replace(mid$(s, 8), "/", "\")
     End If
 
     s = Replace(s, "/", "\")
@@ -1004,7 +1005,7 @@ Private Function NormalizePathForWindows(ByVal s As String) As String
 
     NormalizePathForWindows = s
     
-    If Left$(s, 2) = "\\" Then s = "\\" & Mid$(s, 3)
+    If Left$(s, 2) = "\\" Then s = "\\" & mid$(s, 3)
 End Function
 '=========================
 ' ラベル検索ユーティリティ
@@ -1226,7 +1227,7 @@ End Function
 Private Function GetDigits(ByVal s As String) As String
     Dim i As Long, ch As String, out As String
     For i = 1 To Len(s)
-        ch = Mid$(s, i, 1)
+        ch = mid$(s, i, 1)
         If ch Like "#" Then out = out & ch
     Next i
     GetDigits = out
@@ -2188,7 +2189,7 @@ Private Function FileNameOnly(ByVal fullPath As String) As String
     Dim p As Long
     p = InStrRev(fullPath, "\")
     If p > 0 Then
-        FileNameOnly = Mid$(fullPath, p + 1)
+        FileNameOnly = mid$(fullPath, p + 1)
     Else
         FileNameOnly = fullPath
     End If
@@ -2933,6 +2934,13 @@ Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVa
     If totalRow = 0 Then
         totalRow = IR_EnsureTotalRow(ws, startRow, md)
     End If
+    ' ★新規ブロックの先頭が「日付だけの行」なら、その行をそのままデータ行として使う
+    If IR_IsDatePlaceholderRow(ws, startRow, md) Then
+        IR_WriteDataRow ws, startRow, md, dueDate, ampm, company, qty, vCode, weight
+        ' 計を更新（SUM範囲を正しくするため）
+        If totalRow > 0 Then IR_UpdateTotal ws, startRow, totalRow
+        Exit Sub
+    End If
 
     ' 会社名キー（英数字無視）
     Dim keyNew As String
@@ -3116,7 +3124,7 @@ Private Function IR_CompanyKey(ByVal s As String) As String
     Dim i As Long, ch As String, code As Long, out As String
     out = ""
     For i = 1 To Len(t)
-        ch = Mid$(t, i, 1)
+        ch = mid$(t, i, 1)
         code = AscW(ch)
 
         ' 半角0-9A-Za-z
@@ -3172,6 +3180,20 @@ Private Function IR_IsRowBlank(ByVal ws As Worksheet, ByVal r As Long) As Boolea
         If Len(Trim$(CStr(ws.Cells(r, CStr(c)).Value2))) > 0 Then Exit Function
     Next c
     IR_IsRowBlank = True
+End Function
+
+' ★新規日付ブロック作成時にできる「日付だけ入った先頭行」を判定
+'   （B=md かつ D/E/F/G/H が空 ならプレースホルダ扱い）
+Private Function IR_IsDatePlaceholderRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As String) As Boolean
+    If Trim$(CStr(ws.Cells(r, "B").Value2)) <> md Then Exit Function
+    If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then Exit Function
+    
+    Dim c As Variant
+    For Each c In Array("D", "E", "F", "G", "H")
+        If Len(Trim$(CStr(ws.Cells(r, CStr(c)).Value2))) > 0 Then Exit Function
+    Next c
+    
+    IR_IsDatePlaceholderRow = True
 End Function
 
 '========================================================
@@ -3400,7 +3422,7 @@ Private Function CompanyKey_TextOnly_v6(ByVal s As String) As String
     Dim i As Long, ch As String, code As Long, out As String
     out = ""
     For i = 1 To Len(s)
-        ch = Mid$(s, i, 1)
+        ch = mid$(s, i, 1)
         code = AscW(ch): If code < 0 Then code = code + 65536
         If IsAlnumHalfOrFull_v6(code) Then
             'skip
@@ -3457,7 +3479,7 @@ Private Function CompanyKey_TextOnly(ByVal s As String) As String
     Dim out As String: out = ""
 
     For i = 1 To Len(s)
-        ch = Mid$(s, i, 1)
+        ch = mid$(s, i, 1)
         code = AscW(ch)
         If code < 0 Then code = code + 65536 ' AscWが負になる環境対策
 
@@ -4091,7 +4113,7 @@ Private Function v7_CompanyKey_TextOnly(ByVal s As String) As String
     Dim i As Long, ch As String, code As Long, out As String
     out = ""
     For i = 1 To Len(s)
-        ch = Mid$(s, i, 1)
+        ch = mid$(s, i, 1)
         code = AscW(ch): If code < 0 Then code = code + 65536
         If v7_IsAlnumHalfOrFull(code) Then
             'skip
