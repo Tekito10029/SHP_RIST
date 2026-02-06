@@ -1038,13 +1038,7 @@ EH:
         ProgressEnd
         MsgBox "エラー: " & Err.Number & vbCrLf & Err.Description, vbExclamation
     End Sub
-
-Public Sub ProgressStage(ByVal stageText As String)
-    Application.DisplayStatusBar = True
-    Application.StatusBar = stageText
-    DoEvents
-End Sub
-
+    
 Public Sub ProgressEnd()
     Application.StatusBar = False
     DoEvents
@@ -1553,63 +1547,6 @@ Private Function LastUsedRowValues_NoTemplate(ByVal ws As Worksheet, ByVal colFi
                      SearchOrder:=xlByRows, SearchDirection:=xlPrevious, MatchCase:=False)
     If f Is Nothing Then LastUsedRowValues_NoTemplate = 0 Else LastUsedRowValues_NoTemplate = f.row
 End Function
-
-' 表の最後に外枠（下線＋左右）を付ける
-Public Sub CloseTableFrameAtEnd(ByVal ws As Worksheet, ByVal startRow As Long, _
-                                Optional ByVal firstCol As String = "A", Optional ByVal lastCol As String = "H")
-    Dim lastRow As Long
-    lastRow = LastUsedRowAny(ws, firstCol, lastCol)
-    If lastRow < startRow Then Exit Sub
-
-    Dim rngAll As Range
-    Set rngAll = ws.Range(firstCol & startRow & ":" & lastCol & lastRow)
-
-    ' 左右の外枠
-    With rngAll.Borders(xlEdgeLeft)
-        .LineStyle = xlContinuous
-        .weight = xlMedium
-    End With
-    With rngAll.Borders(xlEdgeRight)
-        .LineStyle = xlContinuous
-        .weight = xlMedium
-    End With
-
-    ' 最終行の下枠（表を閉じる）
-    With ws.Range(firstCol & lastRow & ":" & lastCol & lastRow).Borders(xlEdgeBottom)
-        .LineStyle = xlContinuous
-        .weight = xlMedium
-    End With
-End Sub
-
-' 5行目～最終行を「外枠＝細線」で囲う（内側の罫線は変更しない）
-Public Sub ApplyThinFrameFromRow5ToEnd(ByVal ws As Worksheet, _
-                                      Optional ByVal startRow As Long = 5, _
-                                      Optional ByVal firstCol As String = "A", _
-                                      Optional ByVal lastCol As String = "H")
-    Dim lastRow As Long
-    lastRow = LastUsedRowAny(ws, firstCol, lastCol) ' 既に入っている関数を使用
-    If lastRow < startRow Then Exit Sub
-
-    Dim rng As Range
-    Set rng = ws.Range(firstCol & startRow & ":" & lastCol & lastRow)
-
-    With rng.Borders(xlEdgeLeft)
-        .LineStyle = xlContinuous
-        .weight = xlThin
-    End With
-    With rng.Borders(xlEdgeRight)
-        .LineStyle = xlContinuous
-        .weight = xlThin
-    End With
-    With rng.Borders(xlEdgeTop)
-        .LineStyle = xlContinuous
-        .weight = xlThin
-    End With
-    With rng.Borders(xlEdgeBottom)
-        .LineStyle = xlContinuous
-        .weight = xlThin
-    End With
-End Sub
 
 '================================================）
 ' - templateRow の罫線を基準に、startRow～lastRowへ縦/横罫線を復元
