@@ -240,26 +240,6 @@ CONT:
 End Sub
 
 '=========================
-' 読み取り（結合対応）
-'=========================
-Private Function ReadOne(ByVal ws As Worksheet, ByVal addr As String) As Variant
-    Dim r As Range: Set r = ws.Range(addr)
-    If r.MergeCells Then
-        ReadOne = r.MergeArea.Cells(1, 1).Value2
-    Else
-        ReadOne = r.Value2
-    End If
-End Function
-
-Private Function ReadMergedTopLeft(ByVal rng As Range) As Variant
-    If rng.MergeCells Then
-        ReadMergedTopLeft = rng.MergeArea.Cells(1, 1).Value2
-    Else
-        ReadMergedTopLeft = rng.Cells(1, 1).Value2
-    End If
-End Function
-
-'=========================
 ' CSV（4列目）読み込み：区切り自動判定 + 見出し救済
 '=========================
 
@@ -393,18 +373,6 @@ Private Function GetOrOpenOutputWorkbook(ByVal outBookPath As String) As Workboo
     End If
 
     Set GetOrOpenOutputWorkbook = Workbooks.Open(Filename:=outBookPath, ReadOnly:=False, UpdateLinks:=0, AddToMru:=False)
-End Function
-
-Private Function GetOrCreateSheet(ByVal wb As Workbook, ByVal sheetName As String) As Worksheet
-    Dim ws As Worksheet
-    On Error Resume Next
-    Set ws = wb.Worksheets(sheetName)
-    On Error GoTo 0
-    If ws Is Nothing Then
-        Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
-        ws.Name = sheetName
-    End If
-    Set GetOrCreateSheet = ws
 End Function
 
 '================================================
@@ -1091,7 +1059,7 @@ Public Sub IntegrateRecords_KeepExisting(ByVal ws As Worksheet, ByVal dataStartR
 
     Dim n As Long: n = recs.Count
     Dim arr() As Variant
-    ReDim arr(1 To n, 1 To 8) ' 1:path 2:dueDate 3:ampm 4:company 5:qty 6:code 7:weight 8:companyKey
+    ReDim arr(1 To n, 1 To 9) ' 1:path 2:dueDate 3:ampm 4:company 5:qty 6:code 7:weight 8:companyKey 9:ampmRank
 
     Dim i As Long
     For i = 1 To n
@@ -1106,15 +1074,19 @@ Public Sub IntegrateRecords_KeepExisting(ByVal ws As Worksheet, ByVal dataStartR
         arr(i, 6) = CStr(v(5))
         arr(i, 7) = v(6)
         arr(i, 8) = IR_CompanyKey(CStr(v(3)))
+        arr(i, 9) = IR_AMPMRank(CStr(v(2)))
     Next i
 
-    ' 日付→会社名キーで整列して投入
+    ' 日付→(D列の順)→会社名キーで整列して投入
     IR_QSortRec arr, 1, n
 
     For i = 1 To n
         IR_InsertOne ws, dataStartRow, CDate(arr(i, 2)), baseDate, _
                      CStr(arr(i, 3)), CStr(arr(i, 4)), CStr(arr(i, 5)), CStr(arr(i, 6)), arr(i, 7)
     Next i
+
+    ' ブロック内を「朝→AM→昼→PM→夕」順に並べ直し、会社ごとに1行空ける
+    IR_NormalizeAllBlocks ws, dataStartRow
 End Sub
 
 '========================================================
@@ -1142,6 +1114,7 @@ Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVa
     If totalRow = 0 Then
         totalRow = IR_EnsureTotalRow(ws, startRow, md)
     End If
+    If totalRow > 0 Then IR_EnsureBlankAroundTotal ws, totalRow
     ' ★新規ブロックの先頭が「日付だけの行」なら、その行をそのままデータ行として使う
     If IR_IsDatePlaceholderRow(ws, startRow, md) Then
         IR_WriteDataRow ws, startRow, md, dueDate, ampm, company, qty, vCode, weight
@@ -1197,7 +1170,7 @@ End Sub
 Private Sub IR_WriteDataRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As String, ByVal dueDate As Date, _
                             ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant)
     ' A列の既存ルールがある場合は空のままでもOK。必要なら "5m"
-    If Len(Trim$(CStr(ws.Cells(r, "A").Value2))) = 0 Then ws.Cells(r, "A").Value = "5m"
+    If Len(Trim$(CStr(ws.Cells(r, "A").Value2))) = 0 Then ws.Cells(r, "A").Value = "☆"
 
     ws.Cells(r, "B").Value = md
     ws.Cells(r, "C").Value = IR_JpDow(dueDate)  ' "(月)" 等
@@ -1293,8 +1266,12 @@ Private Function IR_EnsureTotalRow(ByVal ws As Worksheet, ByVal startRow As Long
     ws.rows(ins).Resize(3).Insert Shift:=xlShiftDown
     ws.Cells(ins + 1, "G").Value = "計"
     ws.Cells(ins + 1, "H").Formula = "=SUM(H" & startRow & ":H" & (ins) & ")"
-
-    IR_EnsureTotalRow = ins + 1
+    
+    Dim tr As Long
+    tr = ins + 1
+    IR_EnsureBlankAroundTotal ws, tr
+    IR_EnsureTotalRow = tr
+    
 End Function
 
 Private Function IR_FindInsertRowForNewDate(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal targetDate As Date, ByVal baseDate As Date) As Long
@@ -1390,6 +1367,30 @@ Private Function IR_IsRowBlank(ByVal ws As Worksheet, ByVal r As Long) As Boolea
     IR_IsRowBlank = True
 End Function
 
+' A～Hを見て「本当に空白行か」を判定（計行周り専用）
+Private Function IR_IsRowBlank_AH(ByVal ws As Worksheet, ByVal r As Long) As Boolean
+    IR_IsRowBlank_AH = (WorksheetFunction.CountA(ws.Range("A" & r & ":H" & r)) = 0)
+End Function
+
+' 計行の上下に空白行を1行ずつ保証する
+' totalRow は挿入により行番号がずれるので ByRef で受ける
+Private Sub IR_EnsureBlankAroundTotal(ByVal ws As Worksheet, ByRef totalRow As Long)
+
+    ' 上：計行の直前が空白(A～H)でなければ、計行の位置に1行挿入（＝計行が1行下へ）
+    If totalRow > 1 Then
+        If Not IR_IsRowBlank_AH(ws, totalRow - 1) Then
+            ws.rows(totalRow).Insert Shift:=xlShiftDown
+            totalRow = totalRow + 1
+        End If
+    End If
+
+    ' 下：計行の直後が空白(A～H)でなければ、計行の次行に1行挿入
+    If Not IR_IsRowBlank_AH(ws, totalRow + 1) Then
+        ws.rows(totalRow + 1).Insert Shift:=xlShiftDown
+    End If
+
+End Sub
+
 ' ★新規日付ブロック作成時にできる「日付だけ入った先頭行」を判定
 '   （B=md かつ D/E/F/G/H が空 ならプレースホルダ扱い）
 Private Function IR_IsDatePlaceholderRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As String) As Boolean
@@ -1449,14 +1450,16 @@ Private Sub IR_QSortRec(ByRef a() As Variant, ByVal first As Long, ByVal last As
 
     Dim pDate As Date
     Dim pKey As String
+    Dim pRank As Long
     pDate = CDate(a((first + last) \ 2, 2))
     pKey = CStr(a((first + last) \ 2, 8))
+    pRank = CLng(a((first + last) \ 2, 9))
 
     Do While i <= j
-        Do While IR_CompareRec(a, i, pDate, pKey) < 0
+        Do While IR_CompareRec(a, i, pDate, pKey, pRank) < 0
             i = i + 1
         Loop
-        Do While IR_CompareRec(a, j, pDate, pKey) > 0
+        Do While IR_CompareRec(a, j, pDate, pKey, pRank) > 0
             j = j - 1
         Loop
 
@@ -1471,12 +1474,21 @@ Private Sub IR_QSortRec(ByRef a() As Variant, ByVal first As Long, ByVal last As
     If i < last Then IR_QSortRec a, i, last
 End Sub
 
-Private Function IR_CompareRec(ByRef a() As Variant, ByVal idx As Long, ByVal pDate As Date, ByVal pKey As String) As Long
+Private Function IR_CompareRec(ByRef a() As Variant, ByVal idx As Long, ByVal pDate As Date, ByVal pKey As String, ByVal pRank As Long) As Long
     Dim d As Date: d = CDate(a(idx, 2))
     If d < pDate Then
         IR_CompareRec = -1
         Exit Function
     ElseIf d > pDate Then
+        IR_CompareRec = 1
+        Exit Function
+    End If
+
+    Dim r As Long: r = CLng(a(idx, 9))
+    If r < pRank Then
+        IR_CompareRec = -1
+        Exit Function
+    ElseIf r > pRank Then
         IR_CompareRec = 1
         Exit Function
     End If
@@ -1494,51 +1506,13 @@ End Function
 Private Sub IR_SwapRow(ByRef a() As Variant, ByVal i As Long, ByVal j As Long)
     If i = j Then Exit Sub
     Dim c As Long
-    For c = 1 To 8
+    For c = 1 To 9
         Dim t As Variant
         t = a(i, c)
         a(i, c) = a(j, c)
         a(j, c) = t
     Next c
 End Sub
-
-'--- 行が見た目上「何か入っている」か（結合セルも考慮）
-' 見た目(Text)で「何か表示されている」行か判定（結合セルも考慮）
-Private Function RowHasVisibleValue_v6(ByVal ws As Worksheet, ByVal r As Long, ByVal cFirst As Long, ByVal cLast As Long) As Boolean
-    Dim c As Long
-    For c = cFirst To cLast
-        Dim cell As Range: Set cell = ws.Cells(r, c)
-
-        ' ★Value2ではなくText（表示）を見る
-        If Len(Trim$(CStr(cell.text))) > 0 Then
-            RowHasVisibleValue_v6 = True
-            Exit Function
-        End If
-
-        If cell.MergeCells Then
-            Dim tl As Range: Set tl = cell.MergeArea.Cells(1, 1)
-            If Len(Trim$(CStr(tl.text))) > 0 Then
-                RowHasVisibleValue_v6 = True
-                Exit Function
-            End If
-        End If
-    Next c
-    RowHasVisibleValue_v6 = False
-End Function
-
-'--- 最終行検出
-Private Function LastUsedRowAny_v6(ByVal ws As Worksheet, ByVal firstCol As String, ByVal lastCol As String) As Long
-    Dim f As Range
-    On Error Resume Next
-    Set f = ws.Range(firstCol & ":" & lastCol).Find(What:="*", LookIn:=xlFormulas, LookAt:=xlPart, _
-                                                    SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
-    On Error GoTo 0
-    If f Is Nothing Then
-        LastUsedRowAny_v6 = 0
-    Else
-        LastUsedRowAny_v6 = f.row
-    End If
-End Function
 
 Private Function LastUsedRowValues_NoTemplate(ByVal ws As Worksheet, ByVal colFirst As String, ByVal colLast As String) As Long
     Dim rng As Range: Set rng = ws.Range(colFirst & ":" & colLast)
@@ -1677,4 +1651,223 @@ Private Sub ForceDottedVerticalBothSides(ByVal ws As Worksheet, ByVal startRow A
         .Color = ws.Cells(templateRow, col).Borders(xlEdgeRight).Color
         On Error GoTo 0
     End With
+End Sub
+
+'=========================
+' ブロック内整頓：D列の並び順＆会社ごと空行
+'=========================
+Private Function IR_AMPMRank(ByVal s As String) As Long
+    Dim t As String
+    t = Trim$(s)
+
+    ' 優先度：朝 → AM → 昼 → PM → 夕
+    If InStr(1, t, "朝", vbTextCompare) > 0 Then
+        IR_AMPMRank = 1
+    ElseIf InStr(1, t, "AM", vbTextCompare) > 0 Then
+        IR_AMPMRank = 2
+    ElseIf InStr(1, t, "昼", vbTextCompare) > 0 Then
+        IR_AMPMRank = 3
+    ElseIf InStr(1, t, "PM", vbTextCompare) > 0 Then
+        IR_AMPMRank = 4
+    ElseIf InStr(1, t, "夕", vbTextCompare) > 0 Then
+        IR_AMPMRank = 5
+    Else
+        IR_AMPMRank = 9
+    End If
+End Function
+
+Private Sub IR_NormalizeAllBlocks(ByVal ws As Worksheet, ByVal dataStartRow As Long)
+    If ws Is Nothing Then Exit Sub
+
+    Dim lastRow As Long
+    lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
+    If lastRow < dataStartRow Then Exit Sub
+
+    Dim r As Long
+    r = dataStartRow
+
+    Do While r <= lastRow
+        Dim md As String
+        md = Trim$(CStr(ws.Cells(r, "B").Value2))
+
+        If IR_LooksLikeMD(md) Then
+            Dim startRow As Long: startRow = r
+            Dim totalRow As Long: totalRow = IR_FindTotalRow(ws, startRow, md)
+
+            If totalRow > 0 Then
+                IR_NormalizeOneBlock ws, startRow, totalRow, md
+                ' 再計算して次へ（行が増減するため）
+                lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
+                r = IR_FindTotalRow(ws, startRow, md) + 1
+            Else
+                r = r + 1
+            End If
+        Else
+            r = r + 1
+        End If
+    Loop
+End Sub
+
+Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, ByVal totalRow As Long, ByVal md As String)
+    If totalRow <= startRow Then Exit Sub
+
+    ' データ行を回収（空行は除外）
+    ' f[^sis?Oj（ReDim Preserveは禁止なので Collection 経由にする）
+    Dim rows As Collection: Set rows = New Collection
+    Dim rr As Long
+    
+    For rr = startRow To totalRow - 1
+        If IR_IsRowBlank(ws, rr) = False Then
+            ' 計行などは除外（必要なら条件は調整）
+            If CStr(ws.Cells(rr, "G").Value2) <> "v" Then
+                Dim v(1 To 10) As Variant
+                v(1) = ws.Cells(rr, "A").Value2
+                v(2) = ws.Cells(rr, "B").Value2
+                v(3) = ws.Cells(rr, "C").Value2
+                v(4) = ws.Cells(rr, "D").Value2
+                v(5) = ws.Cells(rr, "E").Value2
+                v(6) = ws.Cells(rr, "F").Value2
+                v(7) = ws.Cells(rr, "G").Value2
+                v(8) = ws.Cells(rr, "H").Value2
+                v(9) = IR_CompanyKey(CStr(ws.Cells(rr, "E").Value2))
+                v(10) = IR_AMPMRank(CStr(ws.Cells(rr, "D").Value2))
+                rows.Add v
+            End If
+        End If
+    Next rr
+    
+    Dim cnt As Long: cnt = rows.Count
+    Dim tmp() As Variant
+    
+    If cnt > 0 Then
+        ReDim tmp(1 To cnt, 1 To 10)
+        Dim i As Long, c As Long
+        For i = 1 To cnt
+            Dim vv As Variant
+            vv = rows(i) ' vv は 1 To 10 の1次元配列
+            For c = 1 To 10
+                tmp(i, c) = vv(c)
+            Next c
+        Next i
+    End If
+
+    ' まず、startRow～(totalRow-1) を一旦削除（計行だけ残す）
+    ws.rows(startRow).Resize(totalRow - startRow).Delete Shift:=xlShiftUp
+
+    ' ここで計行は startRow に移動している
+    Dim newTotalRow As Long: newTotalRow = startRow
+
+    If cnt = 0 Then
+        ' データが無い場合でも計を更新して終了
+        IR_UpdateTotal ws, startRow, newTotalRow
+        Exit Sub
+    End If
+
+    ' rank→会社キーで整列
+    IR_QSortData tmp, 1, cnt
+
+    ' 会社グループ数を数える（空行挿入用）
+    Dim groups As Long: groups = 1
+    For i = 2 To cnt
+        If CStr(tmp(i, 9)) <> CStr(tmp(i - 1, 9)) Then groups = groups + 1
+    Next i
+
+    Dim needRows As Long
+    needRows = cnt + (groups - 1) ' グループ間の空行
+
+    ' 計行の上に必要行数を挿入して枠を確保
+    ws.rows(startRow).Resize(needRows).Insert Shift:=xlShiftDown
+    newTotalRow = startRow + needRows
+
+    ' データを書き戻し（会社が変わったら1行空ける）
+    Dim writeRow As Long: writeRow = startRow
+    For i = 1 To cnt
+        If i > 1 Then
+            If CStr(tmp(i, 9)) <> CStr(tmp(i - 1, 9)) Then
+                ' 会社が変わる → 1行空ける（writeRow は空行として残す）
+                writeRow = writeRow + 1
+            End If
+        End If
+
+        ws.Cells(writeRow, "A").Value2 = tmp(i, 1)
+        ws.Cells(writeRow, "B").Value2 = tmp(i, 2)
+        ws.Cells(writeRow, "C").Value2 = tmp(i, 3)
+        ws.Cells(writeRow, "D").Value2 = tmp(i, 4)
+        ws.Cells(writeRow, "E").Value2 = tmp(i, 5)
+        ws.Cells(writeRow, "F").Value2 = tmp(i, 6)
+        ws.Cells(writeRow, "G").Value2 = tmp(i, 7)
+        ws.Cells(writeRow, "H").Value2 = tmp(i, 8)
+
+        writeRow = writeRow + 1
+    Next i
+
+    ' 計行の位置を取り直してSUM更新
+    newTotalRow = IR_FindTotalRow(ws, startRow, md)
+    If newTotalRow > 0 Then IR_UpdateTotal ws, startRow, newTotalRow
+    
+    ' --- 整頓後、計行の位置がずれている可能性があるので再検索 ---
+    totalRow = IR_FindTotalRow(ws, startRow, md)
+    If totalRow > 0 Then
+        IR_EnsureBlankAroundTotal ws, totalRow
+    End If
+
+End Sub
+
+Private Sub IR_QSortData(ByRef a() As Variant, ByVal first As Long, ByVal last As Long)
+    Dim i As Long, j As Long
+    i = first: j = last
+
+    Dim pRank As Long
+    Dim pKey As String
+    pRank = CLng(a((first + last) \ 2, 10))
+    pKey = CStr(a((first + last) \ 2, 9))
+
+    Do While i <= j
+        Do While IR_CompareData(a, i, pRank, pKey) < 0
+            i = i + 1
+        Loop
+        Do While IR_CompareData(a, j, pRank, pKey) > 0
+            j = j - 1
+        Loop
+
+        If i <= j Then
+            IR_SwapData a, i, j
+            i = i + 1
+            j = j - 1
+        End If
+    Loop
+
+    If first < j Then IR_QSortData a, first, j
+    If i < last Then IR_QSortData a, i, last
+End Sub
+
+Private Function IR_CompareData(ByRef a() As Variant, ByVal idx As Long, ByVal pRank As Long, ByVal pKey As String) As Long
+    Dim r As Long: r = CLng(a(idx, 10))
+    If r < pRank Then
+        IR_CompareData = -1
+        Exit Function
+    ElseIf r > pRank Then
+        IR_CompareData = 1
+        Exit Function
+    End If
+
+    Dim k As String: k = CStr(a(idx, 9))
+    If k < pKey Then
+        IR_CompareData = -1
+    ElseIf k > pKey Then
+        IR_CompareData = 1
+    Else
+        IR_CompareData = 0
+    End If
+End Function
+
+Private Sub IR_SwapData(ByRef a() As Variant, ByVal i As Long, ByVal j As Long)
+    If i = j Then Exit Sub
+    Dim c As Long
+    For c = 1 To 10
+        Dim t As Variant
+        t = a(i, c)
+        a(i, c) = a(j, c)
+        a(j, c) = t
+    Next c
 End Sub
