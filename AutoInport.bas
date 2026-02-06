@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_1.1   不要削除3まで実行済み
+'V_1.2
 Option Explicit
 
 Private gProgTotal As Long
@@ -260,91 +260,6 @@ Private Function ReadMergedTopLeft(ByVal rng As Range) As Variant
 End Function
 
 '=========================
-' 変換：数量 K6:K19 を「+」で連結
-'=========================
-Private Function BuildPlusJoin(ByVal rng As Range) As String
-    Dim parts() As String
-    ReDim parts(1 To 1)
-    Dim n As Long: n = 0
-
-    Dim c As Range
-    For Each c In rng.Cells
-        Dim v As Variant: v = c.Value2
-        If IsError(v) Then GoTo CONT
-        If Trim$(CStr(v)) = "" Then GoTo CONT
-
-        Dim s As String
-        If IsNumeric(v) Then
-            ' 2.0 を 2 に
-            s = CStr(CLng(v))
-        Else
-            s = Trim$(CStr(v))
-        End If
-
-        If Len(s) > 0 Then
-            n = n + 1
-            If n = 1 Then
-                parts(1) = s
-            Else
-                ReDim Preserve parts(1 To n)
-                parts(n) = s
-            End If
-        End If
-CONT:
-    Next c
-
-    If n = 0 Then
-        BuildPlusJoin = ""
-    Else
-        BuildPlusJoin = Join(parts, "+")
-    End If
-End Function
-
-'=========================
-' 変換：コード（L1:N1 下3桁 + K3(mmdd)）
-'=========================
-Private Function BuildCode(ByVal manuVal As Variant, ByVal k3Val As Variant) As String
-    Dim manu As String: manu = CStr(manuVal)
-    Dim d3 As String: d3 = Right$(ExtractDigits(manu), 3)
-
-    Dim k3s As String
-    If IsDate(k3Val) Then
-        k3s = Format$(CDate(k3Val), "mmdd")
-    Else
-        k3s = ExtractDigits(CStr(k3Val))
-        If Len(k3s) = 0 Then
-            ' "12/22" みたいな場合の保険
-            k3s = Replace(CStr(k3Val), "/", "")
-            k3s = Replace(k3s, "-", "")
-        End If
-    End If
-
-    BuildCode = d3 & k3s
-End Function
-
-Private Function ExtractDigits(ByVal s As String) As String
-    Dim i As Long, ch As String, out As String
-    For i = 1 To Len(s)
-        ch = mid$(s, i, 1)
-        If ch Like "#" Then out = out & ch
-    Next i
-    ExtractDigits = out
-End Function
-
-'=========================
-' 曜日（日本語）
-'=========================
-Private Function WeekdayJP(ByVal v As Variant) As String
-    If Not IsDate(v) Then
-        WeekdayJP = ""
-        Exit Function
-    End If
-    Dim d As Date: d = CDate(v)
-    Dim w As Long: w = Weekday(d, vbSunday) ' 1=日
-    WeekdayJP = Choose(w, "(日)", "(月)", "(火)", "(水)", "(木)", "(金)", "(土)")
-End Function
-
-'=========================
 ' CSV（4列目）読み込み：区切り自動判定 + 見出し救済
 '=========================
 
@@ -356,14 +271,6 @@ Private Function ArrayCount(ByVal v As Variant) As Long
 EH:
     ArrayCount = 0
 End Function
-
-
-'=========================
-' CSVを安全に全文読み込み（バイナリ読み → UTF-8 / Shift_JIS デコード）
-' charset: "utf-8" / "shift_jis" / "auto"
-'=========================
-
-
 
 '=========================
 ' パス・存在確認（Dir不使用＋文字化け復元）
@@ -500,8 +407,6 @@ Private Function GetOrCreateSheet(ByVal wb As Workbook, ByVal sheetName As Strin
     Set GetOrCreateSheet = ws
 End Function
 
-
-
 '================================================
 ' Excelで開いて、D列（4列目 Path）をそのまま取得する
 '================================================
@@ -557,7 +462,6 @@ Private Function LoadPathsFromCsv_Col4_ByExcel(ByVal csvPath As String, ByVal ha
     LoadPathsFromCsv_Col4_ByExcel = out
 End Function
 
-
 Private Function GetWorkbookIfOpen(ByVal fullPath As String) As Workbook
     Dim wb As Workbook
     For Each wb In Application.Workbooks
@@ -588,83 +492,6 @@ Private Function NormalizePathForWindows(ByVal s As String) As String
     NormalizePathForWindows = s
     
     If Left$(s, 2) = "\\" Then s = "\\" & mid$(s, 3)
-End Function
-'=========================
-' ラベル検索ユーティリティ
-'=========================
-Private Function FindCellByText(ByVal ws As Worksheet, ByVal needle As String) As Range
-    Dim f As Range
-    On Error Resume Next
-    Set f = ws.Cells.Find(What:=needle, LookIn:=xlValues, LookAt:=xlPart, _
-                          SearchOrder:=xlByRows, SearchDirection:=xlNext, MatchCase:=False)
-    On Error GoTo 0
-    Set FindCellByText = f
-End Function
-
-Private Function GetTopLeft(ByVal r As Range) As Range
-    If r Is Nothing Then Exit Function
-    If r.MergeCells Then
-        Set GetTopLeft = r.MergeArea.Cells(1, 1)
-    Else
-        Set GetTopLeft = r
-    End If
-End Function
-
-' ラベルセル自身（結合なら左上）の表示文字を返す
-Private Function GetTextByLabel(ByVal ws As Worksheet, ByVal labelText As String) As String
-    Dim f As Range: Set f = FindCellByText(ws, labelText)
-    If f Is Nothing Then
-        GetTextByLabel = ""
-        Exit Function
-    End If
-    Set f = GetTopLeft(f)
-    GetTextByLabel = Trim$(CStr(f.Value2))
-End Function
-
-' ラベルの右側から「日付らしい値」を探す（右に最大4セル）
-Private Function GetDateByLabel(ByVal ws As Worksheet, ByVal labelText As String) As Variant
-    Dim f As Range: Set f = FindCellByText(ws, labelText)
-    If f Is Nothing Then
-        GetDateByLabel = ""
-        Exit Function
-    End If
-    Set f = GetTopLeft(f)
-
-    Dim j As Long
-    For j = 1 To 4
-        Dim v As Variant
-        v = f.Offset(0, j).Value2
-        If IsDate(v) Then
-            GetDateByLabel = CDate(v)
-            Exit Function
-        End If
-        ' "12/26" みたいな文字も救う
-        If Trim$(CStr(v)) Like "#*/#*" Then
-            On Error Resume Next
-            GetDateByLabel = CDate(v)
-            On Error GoTo 0
-            If IsDate(GetDateByLabel) Then Exit Function
-        End If
-    Next j
-
-    GetDateByLabel = ""
-End Function
-
-' 納期の近くから AM/PM を拾う（納期の右を走査）
-Private Function GetAMPMNearDue(ByVal ws As Worksheet, ByVal dueLabel As String) As String
-    Dim f As Range: Set f = FindCellByText(ws, dueLabel)
-    If f Is Nothing Then Exit Function
-    Set f = GetTopLeft(f)
-
-    Dim j As Long
-    For j = 1 To 6
-        Dim s As String: s = Trim$(CStr(f.Offset(0, j).Value2))
-        If UCase$(s) = "AM" Or UCase$(s) = "PM" Then
-            GetAMPMNearDue = UCase$(s)
-            Exit Function
-        End If
-    Next j
-    GetAMPMNearDue = ""
 End Function
 
 '--- ラベル候補（ワイルドカード含む）を順にFindする
@@ -732,80 +559,6 @@ Private Function GetDateRightOfLabel(ByVal ws As Worksheet, ByVal patterns As Va
     GetDateRightOfLabel = ""
 End Function
 
-'--- 「会社名」など、枠（結合セル）内の文字を返す（ラベル自身が入っている場合は空にする）
-Private Function GetTextInBox(ByVal ws As Worksheet, ByVal patterns As Variant) As String
-    Dim f As Range: Set f = FindAny(ws, patterns)
-    If f Is Nothing Then Exit Function
-    Set f = tl(f)
-
-    Dim s As String: s = Trim$(CStr(f.Value2))
-    ' テンプレの「会社名」そのものなら、右や下も探す
-    If s Like "*会社名*" Or s Like "*社名*" Then
-        Dim cand As String
-        cand = GetTextRightOfLabel(ws, patterns, 8)
-        If Len(cand) > 0 Then
-            GetTextInBox = cand
-            Exit Function
-        End If
-        cand = Trim$(CStr(tl(f.Offset(1, 0)).Value2))
-        If Len(cand) > 0 Then
-            GetTextInBox = cand
-            Exit Function
-        End If
-        GetTextInBox = ""
-    Else
-        GetTextInBox = s
-    End If
-End Function
-
-'--- ヘッダ列を探し、下方向の値を「+」連結（途中空白で停止）
-Private Function GetPlusJoinUnderHeader(ByVal ws As Worksheet, ByVal headerPatterns As Variant, ByVal maxDown As Long) As String
-    Dim h As Range: Set h = FindAny(ws, headerPatterns)
-    If h Is Nothing Then Exit Function
-    Set h = tl(h)
-
-    Dim parts() As String, n As Long
-    ReDim parts(1 To 1): n = 0
-
-    Dim r As Long
-    For r = h.row + 1 To h.row + maxDown
-        Dim v As Variant: v = ws.Cells(r, h.Column).Value2
-        If Trim$(CStr(v)) = "" Then Exit For
-        n = n + 1
-        If n = 1 Then
-            parts(1) = Trim$(CStr(v))
-        Else
-            ReDim Preserve parts(1 To n)
-            parts(n) = Trim$(CStr(v))
-        End If
-    Next r
-
-    If n > 0 Then GetPlusJoinUnderHeader = Join(parts, "+")
-End Function
-
-'--- ヘッダ列を探し、下方向の数値を合計（途中空白で停止）
-Private Function GetSumUnderHeader(ByVal ws As Worksheet, ByVal headerPatterns As Variant, ByVal maxDown As Long) As Variant
-    Dim h As Range: Set h = FindAny(ws, headerPatterns)
-    If h Is Nothing Then
-        GetSumUnderHeader = ""
-        Exit Function
-    End If
-    Set h = tl(h)
-
-    Dim total As Double, has As Boolean
-    Dim r As Long
-    For r = h.row + 1 To h.row + maxDown
-        Dim v As Variant: v = ws.Cells(r, h.Column).Value2
-        If Trim$(CStr(v)) = "" Then Exit For
-        If IsNumeric(v) Then
-            total = total + CDbl(v)
-            has = True
-        End If
-    Next r
-
-    If has Then GetSumUnderHeader = total Else GetSumUnderHeader = ""
-End Function
-
 Private Function GetDigits(ByVal s As String) As String
     Dim i As Long, ch As String, out As String
     For i = 1 To Len(s)
@@ -842,16 +595,6 @@ Private Function CoerceToDate(ByVal v As Variant) As Variant
 
 EH:
     CoerceToDate = ""
-End Function
-
-'--- mmdd化（空なら ""）
-Private Function NormalizeMMDD(ByVal v As Variant) As String
-    Dim d As Variant: d = CoerceToDate(v)
-    If IsDate(d) Then
-        NormalizeMMDD = Format$(CDate(d), "mmdd")
-    Else
-        NormalizeMMDD = ""
-    End If
 End Function
 
 ' 製造票っぽいシートを探す（ConfigHiddenなどを除外、非表示も除外）
@@ -907,128 +650,6 @@ Private Function SheetHasText(ByVal ws As Worksheet, ByVal needle As String) As 
                           SearchOrder:=xlByRows, SearchDirection:=xlNext, MatchCase:=False)
     On Error GoTo 0
     SheetHasText = Not (f Is Nothing)
-End Function
-
-'================================================
-' 社名：指定範囲(C3:I4等)優先 → ダメなら周辺から推定
-'================================================
-Private Function GetCompanyNameSmart(ByVal ws As Worksheet, ByVal addrCompany As String) As String
-    Dim s As String
-
-    ' 1) まずは指定範囲の左上（結合なら結合左上）
-    On Error Resume Next
-    If Len(addrCompany) > 0 Then
-        s = Trim$(CStr(tl(ws.Range(addrCompany)).Value2))
-    End If
-    On Error GoTo 0
-
-    s = CleanCompanyText(s)
-    If Len(s) > 0 Then
-        GetCompanyNameSmart = s
-        Exit Function
-    End If
-
-    ' 2) ラベル「会社名」周辺から、数字だけではない文字列を拾う
-    Dim f As Range: Set f = FindAny(ws, Array("会社名", "会*社*名", "社名", "社*名"))
-    If Not f Is Nothing Then
-        Set f = tl(f)
-        Dim nearRng As Range
-        Set nearRng = ExpandRangeSafe(ws, f, 3, 12) ' 下に3行・右に12列くらい探索
-
-        s = BestTextInRange(nearRng)
-        s = CleanCompanyText(s)
-    End If
-
-    GetCompanyNameSmart = s
-End Function
-
-' プレースホルダ（会社名/社名）を空扱い。数字だけも除外。
-Private Function CleanCompanyText(ByVal s As String) As String
-    s = Trim$(s)
-    If Len(s) = 0 Then Exit Function
-
-    Dim n As String: n = NormalizeJPNoSpace(s)
-    If n = "会社名" Or n = "社名" Then Exit Function
-
-    ' 数字だけは社名としては不自然なので除外
-    If s Like String(Len(s), "#") Then Exit Function
-
-    CleanCompanyText = s
-End Function
-
-' 全角/半角スペース除去して正規化
-Private Function NormalizeJPNoSpace(ByVal s As String) As String
-    s = Replace(s, " ", "")
-    s = Replace(s, ChrW(&H3000), "") ' 全角スペース
-    NormalizeJPNoSpace = s
-End Function
-
-' 指定セル周辺を安全に広げたRangeを返す
-Private Function ExpandRangeSafe(ByVal ws As Worksheet, ByVal anchor As Range, ByVal addDown As Long, ByVal addRight As Long) As Range
-    Dim r1 As Long, c1 As Long, r2 As Long, c2 As Long
-    r1 = anchor.row
-    c1 = anchor.Column
-    r2 = Application.Min(ws.rows.Count, r1 + addDown)
-    c2 = Application.Min(ws.Columns.Count, c1 + addRight)
-    Set ExpandRangeSafe = ws.Range(ws.Cells(r1, c1), ws.Cells(r2, c2))
-End Function
-
-' 範囲内から「それっぽい文字列」を選ぶ（数字だけ、会社名/社名などは除外）
-Private Function BestTextInRange(ByVal rng As Range) As String
-    Dim best As String: best = ""
-    Dim c As Range
-    For Each c In rng.Cells
-        Dim s As String: s = Trim$(CStr(tl(c).Value2))
-        If Len(s) = 0 Then GoTo CONT
-        If NormalizeJPNoSpace(s) = "会社名" Or NormalizeJPNoSpace(s) = "社名" Then GoTo CONT
-        If s Like String(Len(s), "#") Then GoTo CONT
-
-        If Len(s) > Len(best) Then best = s
-CONT:
-    Next c
-    BestTextInRange = best
-End Function
-
-'================================================
-' 数量：ヘッダ列の下を、途中空白があっても拾う版
-' stopBlank = 連続空白が何回続いたら打ち切るか
-'================================================
-Private Function GetPlusJoinUnderHeader2(ByVal ws As Worksheet, ByVal headerPatterns As Variant, ByVal maxDown As Long, ByVal stopBlank As Long) As String
-    Dim h As Range: Set h = FindAny(ws, headerPatterns)
-    If h Is Nothing Then Exit Function
-    Set h = tl(h)
-
-    Dim parts() As String, n As Long
-    ReDim parts(1 To 1): n = 0
-
-    Dim blankRun As Long: blankRun = 0
-    Dim r As Long
-    For r = h.row + 1 To h.row + maxDown
-        Dim v As Variant: v = ws.Cells(r, h.Column).Value2
-        Dim s As String: s = Trim$(CStr(v))
-
-        If Len(s) = 0 Then
-            blankRun = blankRun + 1
-            If blankRun >= stopBlank Then Exit For
-            GoTo CONT
-        End If
-
-        blankRun = 0
-
-        ' 「計」などは除外（必要なら増やしてOK）
-        If s Like "*計*" Then GoTo CONT
-
-        n = n + 1
-        If n = 1 Then
-            parts(1) = s
-        Else
-            ReDim Preserve parts(1 To n)
-            parts(n) = s
-        End If
-CONT:
-    Next r
-
-    If n > 0 Then GetPlusJoinUnderHeader2 = Join(parts, "+")
 End Function
 
 '================================================
@@ -1197,65 +818,6 @@ CONT:
     Else
         BuildPlusJoinLimited = Join(parts, "+")
     End If
-End Function
-
-' 納期ラベルの右側から「AM/PM（午前/午後含む）」を探す
-' maxRight: 右に何セルまで探すか
-Private Function GetAMPMRightOfDueLabel(ByVal ws As Worksheet, ByVal patterns As Variant, ByVal maxRight As Long) As String
-    Dim f As Range: Set f = FindAny(ws, patterns)
-    If f Is Nothing Then Exit Function
-    Set f = tl(f) ' 結合なら左上
-
-    Dim j As Long
-    Dim foundDateCell As Range
-
-    ' まず「日付セル」を特定（納期の日付が入っている場所）
-    For j = 1 To maxRight
-        Dim r As Range: Set r = tl(f.Offset(0, j))
-        Dim v As Variant: v = r.Value2
-        If IsDate(v) Then
-            Set foundDateCell = r
-            Exit For
-        End If
-        ' 数値シリアルの可能性も拾う（だいたい 30000～80000）
-        If IsNumeric(v) Then
-            If CDbl(v) >= 30000 And CDbl(v) <= 80000 Then
-                Set foundDateCell = r
-                Exit For
-            End If
-        End If
-    Next j
-
-    ' 日付セルが見つからない場合は、ラベル右から直接AM/PM探索
-    If foundDateCell Is Nothing Then Set foundDateCell = f
-
-    ' 日付セルのさらに右から AM/PM を探す（ここがポイント）
-    For j = 1 To maxRight
-        Dim rr As Range: Set rr = tl(foundDateCell.Offset(0, j))
-
-        Dim disp As String
-        disp = Trim$(CStr(rr.text))   ' 見た目（表示）優先
-        If Len(disp) = 0 Then disp = Trim$(CStr(rr.Value2))
-
-        Dim u As String: u = UCase$(disp)
-
-        If u = "AM" Or u = "PM" Then
-            GetAMPMRightOfDueLabel = u
-            Exit Function
-        End If
-
-        ' 午前/午後や "AM便" "PM便" も吸収
-        If InStr(disp, "午前") > 0 Or InStr(u, "AM") > 0 Then
-            GetAMPMRightOfDueLabel = "AM"
-            Exit Function
-        End If
-        If InStr(disp, "午後") > 0 Or InStr(u, "PM") > 0 Then
-            GetAMPMRightOfDueLabel = "PM"
-            Exit Function
-        End If
-    Next j
-
-    GetAMPMRightOfDueLabel = ""
 End Function
 
 ' 入荷日を "mm/dd" にして返す（例: 1223 -> 12/23）
@@ -1427,8 +989,6 @@ Private Function LastUsedRowAny(ByVal ws As Worksheet, ByVal firstCol As String,
         LastUsedRowAny = f.row
     End If
 End Function
-
-
 
 '=========================
 ' 進捗表示（ステータスバー）
@@ -1972,8 +1532,6 @@ Private Function RowHasVisibleValue_v6(ByVal ws As Worksheet, ByVal r As Long, B
     RowHasVisibleValue_v6 = False
 End Function
 
-
-
 '--- 最終行検出
 Private Function LastUsedRowAny_v6(ByVal ws As Worksheet, ByVal firstCol As String, ByVal lastCol As String) As Long
     Dim f As Range
@@ -1995,92 +1553,6 @@ Private Function LastUsedRowValues_NoTemplate(ByVal ws As Worksheet, ByVal colFi
                      SearchOrder:=xlByRows, SearchDirection:=xlPrevious, MatchCase:=False)
     If f Is Nothing Then LastUsedRowValues_NoTemplate = 0 Else LastUsedRowValues_NoTemplate = f.row
 End Function
-
-
-
-'--- 会社名キー：英数字（半角/全角）を無視して比較
-Private Function CompanyKey_TextOnly_v6(ByVal s As String) As String
-    s = Trim$(s)
-    s = Replace(s, " ", "")
-    s = Replace(s, ChrW(&H3000), "")
-
-    Dim i As Long, ch As String, code As Long, out As String
-    out = ""
-    For i = 1 To Len(s)
-        ch = mid$(s, i, 1)
-        code = AscW(ch): If code < 0 Then code = code + 65536
-        If IsAlnumHalfOrFull_v6(code) Then
-            'skip
-        Else
-            out = out & ch
-        End If
-    Next i
-    CompanyKey_TextOnly_v6 = out
-End Function
-
-Private Function IsAlnumHalfOrFull_v6(ByVal code As Long) As Boolean
-    If (code >= 48 And code <= 57) Or (code >= 65 And code <= 90) Or (code >= 97 And code <= 122) Then
-        IsAlnumHalfOrFull_v6 = True: Exit Function
-    End If
-    If (code >= &HFF10 And code <= &HFF19) Or (code >= &HFF21 And code <= &HFF3A) Or (code >= &HFF41 And code <= &HFF5A) Then
-        IsAlnumHalfOrFull_v6 = True: Exit Function
-    End If
-    IsAlnumHalfOrFull_v6 = False
-End Function
-
-
-
-' 会社名比較用キー：英字・数字（半角/全角）を無視し、それ以外の文字だけで比較
-Private Function CompanyKey_TextOnly(ByVal s As String) As String
-    s = Trim$(s)
-    s = Replace(s, " ", "")
-    s = Replace(s, ChrW(&H3000), "") ' 全角スペース
-
-    Dim i As Long, ch As String
-    Dim code As Long
-    Dim out As String: out = ""
-
-    For i = 1 To Len(s)
-        ch = mid$(s, i, 1)
-        code = AscW(ch)
-        If code < 0 Then code = code + 65536 ' AscWが負になる環境対策
-
-        If IsAlnumHalfOrFull(code) Then
-            ' 英数字は無視
-        Else
-            out = out & ch
-        End If
-    Next i
-
-    CompanyKey_TextOnly = out
-End Function
-
-' 半角/全角の英数字か判定
-Private Function IsAlnumHalfOrFull(ByVal code As Long) As Boolean
-    ' 半角 0-9 A-Z a-z
-    If (code >= 48 And code <= 57) _
-       Or (code >= 65 And code <= 90) _
-       Or (code >= 97 And code <= 122) Then
-        IsAlnumHalfOrFull = True
-        Exit Function
-    End If
-
-    ' 全角 ０-９ Ａ-Ｚ ａ-ｚ
-    If (code >= &HFF10 And code <= &HFF19) _
-       Or (code >= &HFF21 And code <= &HFF3A) _
-       Or (code >= &HFF41 And code <= &HFF5A) Then
-        IsAlnumHalfOrFull = True
-        Exit Function
-    End If
-
-    IsAlnumHalfOrFull = False
-End Function
-
-
-
-
-
-
 
 ' 表の最後に外枠（下線＋左右）を付ける
 Public Sub CloseTableFrameAtEnd(ByVal ws As Worksheet, ByVal startRow As Long, _
@@ -2235,7 +1707,6 @@ Public Sub ApplyBorderLayoutFromTemplate(ByVal ws As Worksheet, _
     End If
 
 End Sub
-
 
 ' 罫線スタイルをコピー（LineStyle/Weight/Color を反映）
 Private Sub CopyBorderStyle(ByVal src As Border, ByVal dst As Border)
