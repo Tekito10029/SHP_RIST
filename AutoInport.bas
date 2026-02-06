@@ -1,9 +1,10 @@
 Attribute VB_Name = "AutoInport"
-'V_1.2
+'V_1.3
 Option Explicit
 
 Private gProgTotal As Long
 Private gProgStart As Single
+Private gAliasDict As Object
 
 '=========================
 ' 初期セットアップ（設定シート作成）
@@ -68,6 +69,11 @@ End Sub
 ' 実行：CSV(4列目パス) → 製造票 → 出荷予定表へ1行追記
 '=========================
 Public Sub Run_製造票_出荷予定表()
+
+    ' Runの最初の方で一回だけ読み込み
+    Dim aliasDict As Object
+    Set gAliasDict = IR_LoadCompanyAliasMap("社名略称")
+    MsgBox "略称辞書件数=" & IIf(gAliasDict Is Nothing, -1, gAliasDict.Count)
 
     Dim wsCfg As Worksheet: Set wsCfg = ThisWorkbook.Worksheets("設定")
 
@@ -360,7 +366,7 @@ Private Function GetOrOpenOutputWorkbook(ByVal outBookPath As String) As Workboo
 
     Dim wb As Workbook
     For Each wb In Application.Workbooks
-        If StrComp(wb.FullName, outBookPath, vbTextCompare) = 0 Then
+        If StrComp(wb.fullName, outBookPath, vbTextCompare) = 0 Then
             Set GetOrOpenOutputWorkbook = wb
             Exit Function
         End If
@@ -434,7 +440,7 @@ Private Function GetWorkbookIfOpen(ByVal fullPath As String) As Workbook
     Dim wb As Workbook
     For Each wb In Application.Workbooks
         On Error Resume Next
-        If StrComp(wb.FullName, fullPath, vbTextCompare) = 0 Then
+        If StrComp(wb.fullName, fullPath, vbTextCompare) = 0 Then
             Set GetWorkbookIfOpen = wb
             Exit Function
         End If
@@ -1175,7 +1181,10 @@ Private Sub IR_WriteDataRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As 
     ws.Cells(r, "B").Value = md
     ws.Cells(r, "C").Value = IR_JpDow(dueDate)  ' "(月)" 等
     ws.Cells(r, "D").Value = ampm
-    ws.Cells(r, "E").Value = company
+    Dim ali As String
+    ali = IR_ToCompanyAlias(company)
+    
+    ws.Cells(r, "E").Value2 = ali & "  " & IR_DayOnlyFromB(ws.Cells(r, "B").Value2)
     ws.Cells(r, "F").Value = qty
     ws.Cells(r, "G").Value = vCode
     ws.Cells(r, "H").Value = weight
@@ -1720,7 +1729,7 @@ Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, 
         If IR_IsRowBlank(ws, rr) = False Then
             ' 計行などは除外（必要なら条件は調整）
             If CStr(ws.Cells(rr, "G").Value2) <> "v" Then
-                Dim v(1 To 10) As Variant
+                Dim v(1 To 13) As Variant
                 v(1) = ws.Cells(rr, "A").Value2
                 v(2) = ws.Cells(rr, "B").Value2
                 v(3) = ws.Cells(rr, "C").Value2
@@ -1729,8 +1738,15 @@ Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, 
                 v(6) = ws.Cells(rr, "F").Value2
                 v(7) = ws.Cells(rr, "G").Value2
                 v(8) = ws.Cells(rr, "H").Value2
-                v(9) = IR_CompanyKey(CStr(ws.Cells(rr, "E").Value2))
-                v(10) = IR_AMPMRank(CStr(ws.Cells(rr, "D").Value2))
+                Dim ali As String, d As Long, h As Long, sr As Long
+                IR_SplitAliasAndDayFromE CStr(ws.Cells(rr, "E").Value2), ali, d, h, sr
+                
+                v(9) = IR_CompanyKey(ali)                          ' 略称のみキー（会社グループ）
+                v(10) = IR_AMPMRank(CStr(ws.Cells(rr, "D").Value2)) ' 朝AM昼PM夕
+                v(11) = d                                          ' 日
+                v(12) = h                                          ' ハイフン有(1)/無(0) → 無が先
+                v(13) = sr                                         ' A/B/C順位
+                
                 rows.Add v
             End If
         End If
@@ -1740,12 +1756,12 @@ Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, 
     Dim tmp() As Variant
     
     If cnt > 0 Then
-        ReDim tmp(1 To cnt, 1 To 10)
+        ReDim tmp(1 To cnt, 1 To 13)
         Dim i As Long, c As Long
         For i = 1 To cnt
             Dim vv As Variant
             vv = rows(i) ' vv は 1 To 10 の1次元配列
-            For c = 1 To 10
+            For c = 1 To 13
                 tmp(i, c) = vv(c)
             Next c
         Next i
@@ -1817,16 +1833,20 @@ Private Sub IR_QSortData(ByRef a() As Variant, ByVal first As Long, ByVal last A
     Dim i As Long, j As Long
     i = first: j = last
 
-    Dim pRank As Long
+    Dim pRank As Long, pDay As Long, pHy As Long, pSuf As Long
     Dim pKey As String
+
     pRank = CLng(a((first + last) \ 2, 10))
     pKey = CStr(a((first + last) \ 2, 9))
+    pDay = CLng(Val(a((first + last) \ 2, 11)))
+    pHy = CLng(Val(a((first + last) \ 2, 12)))
+    pSuf = CLng(Val(a((first + last) \ 2, 13)))
 
     Do While i <= j
-        Do While IR_CompareData(a, i, pRank, pKey) < 0
+        Do While IR_CompareData(a, i, pRank, pKey, pDay, pHy, pSuf) < 0
             i = i + 1
         Loop
-        Do While IR_CompareData(a, j, pRank, pKey) > 0
+        Do While IR_CompareData(a, j, pRank, pKey, pDay, pHy, pSuf) > 0
             j = j - 1
         Loop
 
@@ -1841,24 +1861,38 @@ Private Sub IR_QSortData(ByRef a() As Variant, ByVal first As Long, ByVal last A
     If i < last Then IR_QSortData a, i, last
 End Sub
 
-Private Function IR_CompareData(ByRef a() As Variant, ByVal idx As Long, ByVal pRank As Long, ByVal pKey As String) As Long
+Private Function IR_CompareData(ByRef a() As Variant, ByVal idx As Long, _
+                                ByVal pRank As Long, ByVal pKey As String, _
+                                ByVal pDay As Long, ByVal pHy As Long, ByVal pSuf As Long) As Long
     Dim r As Long: r = CLng(a(idx, 10))
-    If r < pRank Then
-        IR_CompareData = -1
-        Exit Function
-    ElseIf r > pRank Then
-        IR_CompareData = 1
-        Exit Function
-    End If
-
     Dim k As String: k = CStr(a(idx, 9))
-    If k < pKey Then
-        IR_CompareData = -1
-    ElseIf k > pKey Then
-        IR_CompareData = 1
-    Else
-        IR_CompareData = 0
-    End If
+    Dim d As Long: d = CLng(Val(a(idx, 11)))
+    Dim hy As Long: hy = CLng(Val(a(idx, 12)))
+    Dim sr As Long: sr = CLng(Val(a(idx, 13)))
+
+    ' 1) 朝AM昼PM夕
+    If r < pRank Then IR_CompareData = -1: Exit Function
+    If r > pRank Then IR_CompareData = 1: Exit Function
+
+    ' 2) 会社（略称キー）
+    Dim c As Long
+    c = StrComp(k, pKey, vbTextCompare)
+    If c < 0 Then IR_CompareData = -1: Exit Function
+    If c > 0 Then IR_CompareData = 1: Exit Function
+
+    ' 3) 日
+    If d < pDay Then IR_CompareData = -1: Exit Function
+    If d > pDay Then IR_CompareData = 1: Exit Function
+
+    ' 4) ハイフン無し(0) → 有り(1) の順（有りは同社名グループの下に回る）
+    If hy < pHy Then IR_CompareData = -1: Exit Function
+    If hy > pHy Then IR_CompareData = 1: Exit Function
+
+    ' 5) ハイフン後 A→B→C（その他は9で最後）
+    If sr < pSuf Then IR_CompareData = -1: Exit Function
+    If sr > pSuf Then IR_CompareData = 1: Exit Function
+
+    IR_CompareData = 0
 End Function
 
 Private Sub IR_SwapData(ByRef a() As Variant, ByVal i As Long, ByVal j As Long)
@@ -1871,3 +1905,179 @@ Private Sub IR_SwapData(ByRef a() As Variant, ByVal i As Long, ByVal j As Long)
         a(j, c) = t
     Next c
 End Sub
+
+Private Function IR_LoadCompanyAliasMap(Optional ByVal sheetName As String = "社名略称") As Object
+    Dim dict As Object: Set dict = CreateObject("Scripting.Dictionary")
+    dict.CompareMode = 1 ' vbTextCompare
+
+    Dim ws As Worksheet
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(sheetName)
+    On Error GoTo 0
+
+    If ws Is Nothing Then
+        Set IR_LoadCompanyAliasMap = dict
+        Exit Function
+    End If
+
+    Dim lastR As Long: lastR = ws.Cells(ws.rows.Count, "A").End(xlUp).row
+    Dim r As Long
+    For r = 1 To lastR
+        Dim k As String, v As String
+        k = Trim$(CStr(ws.Cells(r, "A").Value2))
+        v = Trim$(CStr(ws.Cells(r, "B").Value2))
+
+        ' 全角スペースも削る
+        k = Replace(k, "　", "")
+        v = Replace(v, "　", "")
+
+        ' キーも略称も空なら登録しない（←ここが重要）
+        If Len(k) > 0 And Len(v) > 0 Then
+            If Not dict.Exists(k) Then dict.Add k, v
+        End If
+    Next r
+
+    Set IR_LoadCompanyAliasMap = dict
+End Function
+
+Private Function IR_ToCompanyAlias(ByVal fullName As String) As String
+    Dim s As String
+    s = Trim$(CStr(fullName))
+    s = Replace(s, "　", "") ' 全角スペース除去
+
+    ' 入力が空なら空のまま
+    If Len(s) = 0 Then
+        IR_ToCompanyAlias = ""
+        Exit Function
+    End If
+
+    ' 辞書が無い/空なら元のまま返す（←空白にならない）
+    If gAliasDict Is Nothing Then
+        IR_ToCompanyAlias = s
+        Exit Function
+    End If
+    If gAliasDict.Count = 0 Then
+        IR_ToCompanyAlias = s
+        Exit Function
+    End If
+
+    ' 完全一致
+    If gAliasDict.Exists(s) Then
+        Dim ali As String: ali = Trim$(CStr(gAliasDict(s)))
+        ali = Replace(ali, "　", "")
+        If Len(ali) > 0 Then
+            IR_ToCompanyAlias = ali
+        Else
+            IR_ToCompanyAlias = s  ' 略称が空なら元を返す
+        End If
+        Exit Function
+    End If
+
+    ' 部分一致（必要な場合だけ）
+    Dim k As Variant
+    For Each k In gAliasDict.keys
+        If InStr(1, s, CStr(k), vbTextCompare) > 0 Then
+            Dim ali2 As String: ali2 = Trim$(CStr(gAliasDict(k)))
+            ali2 = Replace(ali2, "　", "")
+            If Len(ali2) > 0 Then
+                IR_ToCompanyAlias = ali2
+            Else
+                IR_ToCompanyAlias = s
+            End If
+            Exit Function
+        End If
+    Next k
+
+    ' 一致しないなら元のまま
+    IR_ToCompanyAlias = s
+End Function
+
+' E列 "略称??日" または "略称??日-A" 等を分解
+' 例: "ABC  6-A" → alias="ABC", day=6, hasHyphen=1, suffixRank=1
+Private Sub IR_SplitAliasAndDayFromE(ByVal eText As String, _
+                                    ByRef aliasText As String, _
+                                    ByRef dayNum As Long, _
+                                    ByRef hasHyphen As Long, _
+                                    ByRef suffixRank As Long)
+
+    Dim s As String: s = Trim$(CStr(eText))
+    s = Replace(s, "　", "") ' 全角空白除去
+
+    aliasText = s
+    dayNum = 0
+    hasHyphen = 0
+    suffixRank = 9
+
+    ' 半角スペース2つで分割： "略称  残り"
+    Dim p As Long: p = InStr(1, s, "  ", vbBinaryCompare)
+    Dim rest As String
+    If p > 0 Then
+        aliasText = Trim$(Left$(s, p - 1))
+        rest = Trim$(mid$(s, p + 2))
+    Else
+        ' 区切りが無い場合は保険
+        rest = s
+    End If
+
+    ' rest: "6" または "6-A" 等
+    Dim hy As Long: hy = InStr(1, rest, "-", vbBinaryCompare)
+    Dim dayPart As String, suf As String
+    If hy > 0 Then
+        hasHyphen = 1
+        dayPart = Trim$(Left$(rest, hy - 1))
+        suf = Trim$(mid$(rest, hy + 1))
+    Else
+        dayPart = rest
+        suf = ""
+    End If
+
+    dayNum = CLng(Val(dayPart))
+
+    ' ハイフン後のA/B/C順位（A=1,B=2,C=3、それ以外=9）
+    If Len(suf) > 0 Then
+        Select Case UCase$(Left$(suf, 1))
+            Case "A": suffixRank = 1
+            Case "B": suffixRank = 2
+            Case "C": suffixRank = 3
+            Case Else: suffixRank = 9
+        End Select
+    End If
+End Sub
+
+' B列の値から「日」だけ返す（例: 2/6 -> "6", 日付型でもOK）
+Private Function IR_DayOnlyFromB(ByVal v As Variant) As String
+    On Error GoTo EH
+
+    ' 1) セルが日付型/数値なら Day() で取れる
+    If IsDate(v) Then
+        IR_DayOnlyFromB = CStr(Day(CDate(v)))
+        Exit Function
+    End If
+
+    ' 2) 文字列 "m/d" など
+    Dim s As String: s = Trim$(CStr(v))
+    If Len(s) = 0 Then
+        IR_DayOnlyFromB = ""
+        Exit Function
+    End If
+
+    ' "2/6" "02/06" "2／6" など対応
+    s = Replace(s, "／", "/")
+
+    Dim p() As String
+    If InStr(1, s, "/", vbTextCompare) > 0 Then
+        p = Split(s, "/")
+        If UBound(p) >= 1 Then
+            IR_DayOnlyFromB = CStr(Val(p(1))) ' 6
+            Exit Function
+        End If
+    End If
+
+    ' "6" だけ入っているケース
+    IR_DayOnlyFromB = CStr(Val(s))
+    Exit Function
+
+EH:
+    IR_DayOnlyFromB = ""
+End Function
+
