@@ -2,6 +2,9 @@ Attribute VB_Name = "AutoInport"
 'V_1.5
 Option Explicit
 
+Public gAllowWsChange As Boolean   ' Changeを動かす許可
+Public gInWsChange As Boolean      ' Changeの再入防止
+
 Private gProgTotal As Long
 Private gProgStart As Single
 Private gAliasDict As Object
@@ -1228,7 +1231,24 @@ Public Sub IntegrateRecords_KeepExisting( _
     On Error GoTo 0
 
     ' ブロック内を「朝→AM→昼→PM→夕」順に並べ直し、会社ごとに1行空ける
+    '==== ブロック内整頓（ここは画面更新ONにする） ====
+    Dim prevSU As Boolean
+    prevSU = Application.ScreenUpdating
+    
+    On Error GoTo TIDY_EH
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+    DoEvents
+    
+    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "整頓中..."
+    
+    ' ブロック内を「朝→AM→昼→PM→夕」順に並べ直し、会社ごとに1行空ける
     IR_NormalizeAllBlocks ws, dataStartRow
+    
+TIDY_EH:
+    ' ここは必ず元に戻す（Run側は基本False運用なのでprevSU=Falseに戻る）
+    Application.ScreenUpdating = prevSU
+    If Err.Number <> 0 Then Err.Raise Err.Number, Err.Source, Err.Description
 
 End Sub
 
