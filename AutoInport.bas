@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_1.4
+'V_1.5
 Option Explicit
 
 Private gProgTotal As Long
@@ -89,9 +89,7 @@ Public Sub Run_製造票_出荷予定表()
     On Error GoTo EH
 
     '==== 1) 略称辞書 ====
-    ' ※ gAliasDict はグローバル想定（既存実装に合わせる）
     Set gAliasDict = IR_LoadCompanyAliasMap("社名略称")
-    'MsgBox "略称辞書件数=" & IIf(gAliasDict Is Nothing, -1, gAliasDict.Count)
 
     '==== 2) 設定読み込み ====
     Dim wsCfg As Worksheet: Set wsCfg = ThisWorkbook.Worksheets("設定")
@@ -106,14 +104,19 @@ Public Sub Run_製造票_出荷予定表()
         Exit Sub
     End If
 
-    Dim hasHeader As Boolean: hasHeader = CBool(IIf(wsCfg.Range("B3").Value = "", True, wsCfg.Range("B3").Value))
-    Dim csvCharset As String: csvCharset = Trim$(CStr(wsCfg.Range("B4").Value2))
-    If Len(csvCharset) = 0 Then csvCharset = "auto"
+    Dim hasHeader As Boolean
+    hasHeader = CBool(IIf(wsCfg.Range("B3").Value = "", True, wsCfg.Range("B3").Value))
+
+    Dim csvCharset As String
+    csvCharset = Trim$(CStr(wsCfg.Range("B4").Value2))
+    If Len(csvCharset) = 0 Then csvCharset = "auto" '（現方式ではExcelで開くので参考値）
 
     Dim outBookPath As String: outBookPath = CleanPath(CStr(wsCfg.Range("B6").Value2))
     Dim outSheetName As String: outSheetName = Trim$(CStr(wsCfg.Range("B7").Value2))
     If Len(outSheetName) = 0 Then outSheetName = "支承 出荷予定表"
-    Dim outStartRow As Long: outStartRow = CLng(IIf(wsCfg.Range("B8").Value = "", 5, wsCfg.Range("B8").Value))
+
+    Dim outStartRow As Long
+    outStartRow = CLng(IIf(wsCfg.Range("B8").Value = "", 5, wsCfg.Range("B8").Value))
 
     Dim srcSheetName As String: srcSheetName = Trim$(CStr(wsCfg.Range("B10").Value2))
     Dim addrCompany As String: addrCompany = Trim$(CStr(wsCfg.Range("B11").Value2))
@@ -138,22 +141,27 @@ Public Sub Run_製造票_出荷予定表()
 
     Dim total As Long
     total = ArrayCount(paths)
-
     If total <= 0 Then
         MsgBox "取込対象がありませんでした。CSVの4列目(D列)にパスが入っているか確認してください。", vbExclamation
         Exit Sub
     End If
 
-    '==== 4) 出力先 ====
+    '==== 4) 出力先ブック・シート ====
     Dim wbOut As Workbook: Set wbOut = GetOrOpenOutputWorkbook(outBookPath)
 
-    ' ※ outSheetName は現実装では未使用になりがちなので、まずは先頭可視シートを採用
-    Dim wsOut As Worksheet: Set wsOut = wbOut.Worksheets(1)
-    If wsOut.Visible <> xlSheetVisible Then Set wsOut = GetFirstVisibleSheet(wbOut)
+    Dim wsOut As Worksheet
+    On Error Resume Next
+    Set wsOut = wbOut.Worksheets(outSheetName)
+    On Error GoTo EH
 
-    '==== 5) 進捗フォーム開始（ここがフォーム表示の入口） ====
+    If wsOut Is Nothing Then
+        Set wsOut = wbOut.Worksheets(1)
+        If wsOut.Visible <> xlSheetVisible Then Set wsOut = GetFirstVisibleSheet(wbOut)
+    End If
+
+    '==== 5) 進捗フォーム開始 ====
     Progress_Begin total, "準備中..."
-    Progress_Update 0, Progress_TotalUnits(), "CSV読み取り完了： " & total & " 件"
+    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "CSV読込完了: " & total & "件 / 出力先: " & wbOut.Name & "!" & wsOut.Name
 
     '==== 6) 高速化 ====
     Application.ScreenUpdating = False
@@ -173,40 +181,42 @@ Public Sub Run_製造票_出荷予定表()
     Dim lb As Long, ub As Long
     lb = LBound(paths): ub = UBound(paths)
 
-    Dim i As Long, done As Long
-    done = 0
-
+    Dim i As Long
     For i = lb To ub
 
-        done = done + 1
-
         Dim fpath As String
-        fpath = PathFromVariant(paths(i))
-        If Len(fpath) = 0 Then GoTo CONT
+        Dim stepInfo As String
+        stepInfo = ""
 
-        ' 進捗更新（分母は可変になるので Progress_TotalUnits() を使う）
-        Progress_Update done, Progress_TotalUnits(), "読込: " & ShortPath(fpath)
+        fpath = PathFromVariant(paths(i))
 
         ' キャンセル（任意）
         If Progress_CancelRequested() Then
             Err.Raise vbObjectError + 513, , "ユーザーによりキャンセルされました"
         End If
 
+        If Len(fpath) = 0 Then
+            stepInfo = "空パスをスキップ"
+            GoTo CONT
+        End If
+
+        ' 表示（※この時点ではステップを進めない）
+        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "読込中: " & ShortPath(fpath)
+
         If Not FileExistsSmart(fpath) Then
-            ' 見つからない場合：ログ行に残す
+            ' 見つからない場合：ログ行に残す（A～H内に収める）
             wsOut.Cells(logRow, "A").Value = fpath
-            wsOut.Cells(logRow, "B").Value = ""
-            wsOut.Cells(logRow, "C").Value = ""
-            wsOut.Cells(logRow, "D").Value = ""
             wsOut.Cells(logRow, "E").Value = "NOT_FOUND"
             logRow = logRow + 1
+
+            stepInfo = "NOT_FOUND: " & ShortPath(fpath)
             GoTo CONT
         End If
 
         Dim wbSrc As Workbook, wsSrc As Worksheet
         On Error GoTo SRC_ERR
 
-        Progress_Update done, Progress_TotalUnits(), "開いています: " & ShortPath(fpath)
+        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "開いています: " & ShortPath(fpath)
         Set wbSrc = Workbooks.Open(Filename:=fpath, ReadOnly:=True, UpdateLinks:=0, AddToMru:=False)
 
         If Len(srcSheetName) > 0 Then
@@ -215,20 +225,33 @@ Public Sub Run_製造票_出荷予定表()
             Set wsSrc = FindSeizoSheet(wbSrc)  ' ★自動で製造票シートを探す
         End If
 
-        ' 抽出
-        Progress_Update done, Progress_TotalUnits(), "抽出中: " & ShortPath(fpath)
+        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "抽出中: " & ShortPath(fpath)
 
+        ' 抽出
         Dim vDue As Variant, vAMPM As String, vCompany As String, vQty As String, vCode As String, vWeight As Variant
         Dim inDate As Variant, manuRaw As String, manuNo As String
 
         vDue = GetDateRightOfLabel(wsSrc, Array("納期", "納*期", "納　期"))
-        vAMPM = CStr(wsSrc.Range("L4").text)
-        vCompany = GetCompanyFromRangeOrShape(wsSrc, "C3:I4")          ' ★社名：範囲走査＋図形も見る
-        vQty = BuildPlusJoinLimited(wsSrc.Range("K6:K19"), 7)          ' ★数量：K6:K19、最大7要素
+        If Not IsDate(vDue) Then
+            wsOut.Cells(logRow, "A").Value = fpath
+            wsOut.Cells(logRow, "E").Value = "ERROR: 納期が取得できません"
+            logRow = logRow + 1
+
+            wbSrc.Close SaveChanges:=False
+            Set wbSrc = Nothing
+
+            stepInfo = "ERROR: 納期取得不可"
+            GoTo CONT
+        End If
+
+        ' ★設定アドレスを反映（固定参照をやめる）
+        vAMPM = CStr(wsSrc.Range(addrAMPM).text)
+        vCompany = GetCompanyFromRangeOrShape(wsSrc, addrCompany)
+        vQty = BuildPlusJoinLimited(wsSrc.Range(addrQty), 7)
 
         Dim rgKg As Range
-        Set rgKg = wsSrc.Range("M20")                                  ' テーブル質量(kg)の合計セル
-        vWeight = KgCellToTon_1dp(rgKg)                                ' tに変換（小数1桁、0.0→0.1）
+        Set rgKg = wsSrc.Range(addrWeight)
+        vWeight = KgCellToTon_1dp(rgKg)
 
         manuRaw = GetTextRightOfLabel(wsSrc, Array("製造番号", "製*造*番*号"), 8)
         manuNo = GetDigits(manuRaw)
@@ -240,13 +263,12 @@ Public Sub Run_製造票_出荷予定表()
         vCode = Right$(manuNo, 3) & mmddS
 
         ' 統合用に収集（既存は消さない）
-        ' ※ vDue が空/不正なら CDate で落ちるので、必要ならここに防御を入れてください
         recs.Add Array(fpath, CDate(vDue), CStr(vAMPM), CStr(vCompany), CStr(vQty), CStr(vCode), vWeight)
 
-        Progress_Update done, Progress_TotalUnits(), "閉じています: " & ShortPath(fpath)
         wbSrc.Close SaveChanges:=False
         Set wbSrc = Nothing
 
+        stepInfo = "OK: " & ShortPath(fpath)
         GoTo CONT
 
 SRC_ERR:
@@ -256,32 +278,34 @@ SRC_ERR:
 
         wsOut.Cells(logRow, "A").Value = fpath
         wsOut.Cells(logRow, "E").Value = "ERROR: " & Err.Description
-        wsOut.Cells(logRow, "I").Value = "ERROR"
         logRow = logRow + 1
-        Err.Clear
+
+        stepInfo = "ERROR: " & Err.Description
 
 CONT:
+        ' ★ここで必ず1ステップ進める（分母＝ファイル数と一致させる）
+        Progress_Step stepInfo, 1
         On Error GoTo EH
+
     Next i
 
-    '==== 9) 統合・整頓・罫線（ここでもフォーム表示を出す） ====
+    '==== 9) 統合・罫線（後処理も表示＆少し進む） ====
     If wbOut.path <> "" Then On Error Resume Next: wbOut.Save: On Error GoTo 0
 
     If recs.Count > 0 Then
 
-        ' 後工程の“目盛り”を追加（％が急に変わるのは仕様）
-        ' ※本当にバーを動かすには、各Sub内部で Progress_Step を呼ぶ必要があります（下に追記例あり）
-        Progress_AddTotal 30    ' 統合・整頓のぶん（目安）
-        Progress_AddTotal 20    ' 罫線のぶん（目安）
-
+        ' 書き込み（統合）工程の目盛りを追加（1レコード=1）
+        Progress_AddTotal recs.Count
         Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "書き込み中（出荷予定表へ反映）..."
         Call IntegrateRecords_KeepExisting(wsOut, outStartRow, recs, Date)
+        Progress_Step "書き込み完了", 1
 
         Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "罫線/レイアウト適用中..."
         Call ApplyBorderLayoutFromTemplate(wsOut, 5, "A", "H", 6, "G")
+        Progress_Step "罫線適用完了", 1
 
-        ' 後工程が終わったので、見た目上の進捗も進める（内部Stepが無い場合の最低限）
-        Progress_Step "後処理完了", 50   ' ← 30+20 を一気に消化（内部でStepを入れるなら削除OK）
+        ' 仕上げ
+        Progress_Step "後処理完了", 1
     End If
 
     '==== 10) 終了 ====
@@ -1121,12 +1145,23 @@ End Function
 ' 追記後の整頓（既存は削除しない）
 ' recs の中身：recs.Add Array(fpath, CDate(vDue), vAMPM, vCompany, vQty, vCode, vWeight)
 '========================================================
-Public Sub IntegrateRecords_KeepExisting(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal recs As Collection, ByVal baseDate As Date)
+Public Sub IntegrateRecords_KeepExisting( _
+    ByVal ws As Worksheet, _
+    ByVal dataStartRow As Long, _
+    ByVal recs As Collection, _
+    ByVal baseDate As Date)
+
     If ws Is Nothing Then Exit Sub
     If recs Is Nothing Then Exit Sub
     If recs.Count = 0 Then Exit Sub
 
     Dim n As Long: n = recs.Count
+
+    ' 表示（ステップは進めない）
+    On Error Resume Next
+    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "書き込み準備中…（整列）"
+    On Error GoTo 0
+
     Dim arr() As Variant
     ReDim arr(1 To n, 1 To 9) ' 1:path 2:dueDate 3:ampm 4:company 5:qty 6:code 7:weight 8:companyKey 9:ampmRank
 
@@ -1149,14 +1184,54 @@ Public Sub IntegrateRecords_KeepExisting(ByVal ws As Worksheet, ByVal dataStartR
     ' 日付→(D列の順)→会社名キーで整列して投入
     IR_QSortRec arr, 1, n
 
+    '==== ここからが「書き込み本体」：進捗を細かく動かす ====
+    On Error Resume Next
+    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "書き込み中… 0/" & n
+    On Error GoTo 0
+
+    Dim pending As Long
+    Dim lastTick As Single
+    pending = 0
+    lastTick = Timer
+
     For i = 1 To n
+
         IR_InsertOne ws, dataStartRow, CDate(arr(i, 2)), baseDate, _
                      CStr(arr(i, 3)), CStr(arr(i, 4)), CStr(arr(i, 5)), CStr(arr(i, 6)), arr(i, 7)
+
+        ' キャンセル（任意）
+        If Progress_CancelRequested() Then
+            Err.Raise vbObjectError + 513, , "ユーザーによりキャンセルされました"
+        End If
+
+        ' バッチで進捗を進める（遅くならないよう間引き）
+        pending = pending + 1
+
+        ' 10件ごと、または0.2秒以上経過で更新
+        If pending >= 10 Or (Timer - lastTick) >= 0.2 Then
+            Progress_Step "書き込み中… " & i & "/" & n, pending
+            pending = 0
+            lastTick = Timer
+        End If
+
     Next i
+
+    ' 残りをフラッシュ
+    If pending > 0 Then
+        Progress_Step "書き込み中… " & n & "/" & n, pending
+        pending = 0
+    End If
+
+    '==== ブロック内整頓（ここも長いなら “表示だけ” 更新） ====
+    On Error Resume Next
+    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "整頓中（ブロック並べ替え）..."
+    On Error GoTo 0
 
     ' ブロック内を「朝→AM→昼→PM→夕」順に並べ直し、会社ごとに1行空ける
     IR_NormalizeAllBlocks ws, dataStartRow
+
 End Sub
+
 
 '========================================================
 ' 1件を「日付ブロック」に差し込み（既存は消さない）

@@ -1,5 +1,4 @@
 Attribute VB_Name = "PrintRangeSet"
-'V1.0
 Option Explicit
 
 '====印刷範囲の自動設定====
@@ -83,7 +82,7 @@ Public Sub AutoSetPrint()
 
     Application.ScreenUpdating = False
     Application.EnableEvents = False
-    On Error GoTo Fin
+    On Error GoTo FIN
 
     ' 基本設定
     With ws.PageSetup
@@ -113,9 +112,9 @@ Public Sub AutoSetPrint()
 
     If sumRow > 0 Then
         breakRow = Application.Min(sumRow + 1, r2 + 1)
-        ws.HPageBreaks.Add Before:=ws.Rows(breakRow)
+        ws.HPageBreaks.Add Before:=ws.rows(breakRow)
     ElseIf IsBlankRowAtoI(ws, 42) Then
-        If 42 <= Rows.Count Then ws.HPageBreaks.Add Before:=ws.Rows(42)
+        If 42 <= rows.Count Then ws.HPageBreaks.Add Before:=ws.rows(42)
     Else
         brks = GetBreakRowsSorted(ws) ' 自動2ページ目先頭
         If UBound(brks) >= 1 Then
@@ -124,7 +123,7 @@ Public Sub AutoSetPrint()
             For j = nextStart - 1 To r1 Step -1
                 If IsBlankRowAtoI(ws, j) Then foundBlank = j: Exit For
             Next
-            If foundBlank > 0 Then ws.HPageBreaks.Add Before:=ws.Rows(foundBlank)
+            If foundBlank > 0 Then ws.HPageBreaks.Add Before:=ws.rows(foundBlank)
         End If
     End If
 
@@ -142,7 +141,7 @@ Public Sub AutoSetPrint()
                 .PrintArea = ws.Range(ws.Cells(r1, "A"), ws.Cells(page3Start - 1, "I")).Address
             End With
             MsgBox "2→3改ページ直後に空白が2行続くため、3ページ目は作らず空白の直前で印刷を切りました。", vbInformation
-            GoTo Fin   ' 以降の 2→3 調整は不要
+            GoTo FIN   ' 以降の 2→3 調整は不要
         End If
 
         ' （以降は従来）優先A：page3Start直前4行に SUM があればその直後
@@ -151,7 +150,7 @@ Public Sub AutoSetPrint()
         placed = False
         For r = page3Start - 1 To startScan Step -1
             If IsHSumRow(ws, r) Then
-                ws.HPageBreaks.Add Before:=ws.Rows(Application.Min(r + 1, r2 + 1))
+                ws.HPageBreaks.Add Before:=ws.rows(Application.Min(r + 1, r2 + 1))
                 placed = True
                 Exit For
             End If
@@ -161,11 +160,11 @@ Public Sub AutoSetPrint()
         If Not placed Then
             For r = page3Start - 1 To page2Start Step -1
                 If IsHSumRow(ws, r) Then
-                    ws.HPageBreaks.Add Before:=ws.Rows(Application.Min(r + 1, r2 + 1))
+                    ws.HPageBreaks.Add Before:=ws.rows(Application.Min(r + 1, r2 + 1))
                     placed = True
                     Exit For
                 ElseIf IsBlankRowAtoI(ws, r) Then
-                    ws.HPageBreaks.Add Before:=ws.Rows(r)
+                    ws.HPageBreaks.Add Before:=ws.rows(r)
                     placed = True
                     Exit For
                 End If
@@ -176,7 +175,7 @@ Public Sub AutoSetPrint()
 
     MsgBox "改ページを挿入しました", vbInformation
 
-Fin:
+FIN:
     Application.ScreenUpdating = True
     Application.EnableEvents = True
 End Sub
