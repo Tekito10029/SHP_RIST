@@ -2,9 +2,6 @@ Attribute VB_Name = "AutoInport"
 'V_1.5
 Option Explicit
 
-Public gAllowWsChange As Boolean   ' Changeを動かす許可
-Public gInWsChange As Boolean      ' Changeの再入防止
-
 Private gProgTotal As Long
 Private gProgStart As Single
 Private gAliasDict As Object
@@ -1244,6 +1241,7 @@ Public Sub IntegrateRecords_KeepExisting( _
     
     ' ブロック内を「朝→AM→昼→PM→夕」順に並べ直し、会社ごとに1行空ける
     IR_NormalizeAllBlocks ws, dataStartRow
+    IR_ShowWeekdayOnlyOnBlockTop ws, dataStartRow   ' ★追加
     
 TIDY_EH:
     ' ここは必ず元に戻す（Run側は基本False運用なのでprevSU=Falseに戻る）
@@ -1251,7 +1249,6 @@ TIDY_EH:
     If Err.Number <> 0 Then Err.Raise Err.Number, Err.Source, Err.Description
 
 End Sub
-
 
 '========================================================
 ' 1件を「日付ブロック」に差し込み（既存は消さない）
@@ -1820,6 +1817,59 @@ Private Sub ForceDottedVerticalBothSides(ByVal ws As Worksheet, ByVal startRow A
     End With
 End Sub
 
+' 日付ブロックの先頭行だけ曜日(C列)を表示し、それ以外は空欄にする
+' - B列：日付
+' - C列：曜日（例：(月)）
+' - G列が「計」の行はブロック終端として扱い、曜日は消す
+Public Sub IR_ShowWeekdayOnlyOnBlockTop(ByVal ws As Worksheet, ByVal dataStartRow As Long)
+    If ws Is Nothing Then Exit Sub
+
+    Dim lastRow As Long
+    lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
+    If lastRow < dataStartRow Then Exit Sub
+
+    Dim prevDate As Date
+    Dim hasPrev As Boolean
+    hasPrev = False
+
+    Dim r As Long
+    For r = dataStartRow To lastRow
+
+        Dim g As String
+        g = Trim$(CStr(ws.Cells(r, "G").Value2))
+
+        ' 「計」行はブロックの終わり扱い（次は新ブロック）
+        If g = "計" Then
+            ws.Cells(r, "C").Value = ""
+            hasPrev = False
+            GoTo NEXT_R
+        End If
+
+        Dim b As Variant
+        b = ws.Cells(r, "B").Value2
+
+        If IsDate(b) Then
+            Dim d As Date
+            d = DateValue(CDate(b))
+
+            If (Not hasPrev) Or (d <> prevDate) Then
+                ' ブロック先頭：曜日を表示
+                ws.Cells(r, "C").Value = "(" & Format$(d, "aaa") & ")"
+                prevDate = d
+                hasPrev = True
+            Else
+                ' ブロック内の2行目以降：曜日は空欄
+                ws.Cells(r, "C").Value = ""
+            End If
+        Else
+            ' 日付が無い行（空行や見出し等）は曜日を消す
+            ws.Cells(r, "C").Value = ""
+        End If
+
+NEXT_R:
+    Next r
+End Sub
+
 '=========================
 ' ブロック内整頓：D列の並び順＆会社ごと空行
 '=========================
@@ -2308,4 +2358,3 @@ End Function
 Public Function Progress_DoneUnits() As Long
     Progress_DoneUnits = gProgDoneUnits
 End Function
-
