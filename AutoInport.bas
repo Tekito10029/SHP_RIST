@@ -1,10 +1,15 @@
 Attribute VB_Name = "AutoInport"
-'V_1.3
+'V_1.4
 Option Explicit
 
 Private gProgTotal As Long
 Private gProgStart As Single
 Private gAliasDict As Object
+
+'プログレス用宣言
+Private gProgTotalUnits As Long
+Private gProgDoneUnits As Long
+Private gProg As frmProgress
 
 '=========================
 ' 初期セットアップ（設定シート作成）
@@ -70,15 +75,28 @@ End Sub
 '=========================
 Public Sub Run_製造票_出荷予定表()
 
-    ' Runの最初の方で一回だけ読み込み
-    Dim aliasDict As Object
-    Set gAliasDict = IR_LoadCompanyAliasMap("社名略称")
-    MsgBox "略称辞書件数=" & IIf(gAliasDict Is Nothing, -1, gAliasDict.Count)
+    '==== 安全に復帰するための退避 ====
+    Dim prevCalc As XlCalculation
+    Dim prevScreenUpdating As Boolean
+    Dim prevEnableEvents As Boolean
+    Dim prevDisplayAlerts As Boolean
 
+    prevCalc = Application.Calculation
+    prevScreenUpdating = Application.ScreenUpdating
+    prevEnableEvents = Application.EnableEvents
+    prevDisplayAlerts = Application.DisplayAlerts
+
+    On Error GoTo EH
+
+    '==== 1) 略称辞書 ====
+    ' ※ gAliasDict はグローバル想定（既存実装に合わせる）
+    Set gAliasDict = IR_LoadCompanyAliasMap("社名略称")
+    'MsgBox "略称辞書件数=" & IIf(gAliasDict Is Nothing, -1, gAliasDict.Count)
+
+    '==== 2) 設定読み込み ====
     Dim wsCfg As Worksheet: Set wsCfg = ThisWorkbook.Worksheets("設定")
 
     Dim csvPath As String: csvPath = CleanPath(CStr(wsCfg.Range("B2").Value2))
-
     If Len(csvPath) = 0 Then
         MsgBox "設定!B2 にCSVパスを入れてください。", vbExclamation
         Exit Sub
@@ -114,28 +132,36 @@ Public Sub Run_製造票_出荷予定表()
     If addrManu = "" Then addrManu = "L1:N1"
     If addrWeight = "" Then addrWeight = "M20"
 
+    '==== 3) CSV 4列目からパス一覧 ====
     Dim paths As Variant
     paths = LoadPathsFromCsv_Col4_ByExcel(csvPath, hasHeader)
-    MsgBox "CSV読み取り件数 = " & ArrayCount(paths) & vbCrLf & _
-       "出力先ブック = " & GetOrOpenOutputWorkbook(outBookPath).Name & vbCrLf & _
-       "出力先シート = " & outSheetName, vbInformation
-    If ArrayCount(paths) > 0 Then Debug.Print "FirstPath=" & CStr(paths(LBound(paths)))
-        
+
     Dim total As Long
     total = ArrayCount(paths)
-    
-    Call ProgressBegin(total, "製造票取り込み")
-    
+
+    If total <= 0 Then
+        MsgBox "取込対象がありませんでした。CSVの4列目(D列)にパスが入っているか確認してください。", vbExclamation
+        Exit Sub
+    End If
+
+    '==== 4) 出力先 ====
     Dim wbOut As Workbook: Set wbOut = GetOrOpenOutputWorkbook(outBookPath)
-    Dim wsOut As Worksheet: Set wsOut = wbOut.Worksheets(1)   ' ★先頭シート固定
+
+    ' ※ outSheetName は現実装では未使用になりがちなので、まずは先頭可視シートを採用
+    Dim wsOut As Worksheet: Set wsOut = wbOut.Worksheets(1)
     If wsOut.Visible <> xlSheetVisible Then Set wsOut = GetFirstVisibleSheet(wbOut)
 
-    Dim prevCalc As XlCalculation: prevCalc = Application.Calculation
+    '==== 5) 進捗フォーム開始（ここがフォーム表示の入口） ====
+    Progress_Begin total, "準備中..."
+    Progress_Update 0, Progress_TotalUnits(), "CSV読み取り完了： " & total & " 件"
+
+    '==== 6) 高速化 ====
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     Application.DisplayAlerts = False
     Application.Calculation = xlCalculationManual
 
+    '==== 7) 取込レコード格納 ====
     Dim recs As Collection: Set recs = New Collection
 
     Dim logRow As Long
@@ -143,16 +169,31 @@ Public Sub Run_製造票_出荷予定表()
     If logRow < outStartRow Then logRow = outStartRow - 1
     logRow = logRow + 1
 
-    Dim i As Long
-    For i = LBound(paths) To UBound(paths)
+    '==== 8) メインループ ====
+    Dim lb As Long, ub As Long
+    lb = LBound(paths): ub = UBound(paths)
+
+    Dim i As Long, done As Long
+    done = 0
+
+    For i = lb To ub
+
+        done = done + 1
+
         Dim fpath As String
         fpath = PathFromVariant(paths(i))
         If Len(fpath) = 0 Then GoTo CONT
-        
-        Call ProgressUpdate(i, "読込: " & FileNameOnly(fpath))
+
+        ' 進捗更新（分母は可変になるので Progress_TotalUnits() を使う）
+        Progress_Update done, Progress_TotalUnits(), "読込: " & ShortPath(fpath)
+
+        ' キャンセル（任意）
+        If Progress_CancelRequested() Then
+            Err.Raise vbObjectError + 513, , "ユーザーによりキャンセルされました"
+        End If
 
         If Not FileExistsSmart(fpath) Then
-            ' 見つからない場合：A列にパスだけ残す（任意）
+            ' 見つからない場合：ログ行に残す
             wsOut.Cells(logRow, "A").Value = fpath
             wsOut.Cells(logRow, "B").Value = ""
             wsOut.Cells(logRow, "C").Value = ""
@@ -161,10 +202,11 @@ Public Sub Run_製造票_出荷予定表()
             logRow = logRow + 1
             GoTo CONT
         End If
-        
+
         Dim wbSrc As Workbook, wsSrc As Worksheet
         On Error GoTo SRC_ERR
 
+        Progress_Update done, Progress_TotalUnits(), "開いています: " & ShortPath(fpath)
         Set wbSrc = Workbooks.Open(Filename:=fpath, ReadOnly:=True, UpdateLinks:=0, AddToMru:=False)
 
         If Len(srcSheetName) > 0 Then
@@ -172,44 +214,36 @@ Public Sub Run_製造票_出荷予定表()
         Else
             Set wsSrc = FindSeizoSheet(wbSrc)  ' ★自動で製造票シートを探す
         End If
-        
-        Debug.Print "UsingSheet=" & wsSrc.Name
 
-
-        ' 数式が絡む場合に備え計算（必要なければコメントアウトOK）
-        'wbSrc.Calculate
+        ' 抽出
+        Progress_Update done, Progress_TotalUnits(), "抽出中: " & ShortPath(fpath)
 
         Dim vDue As Variant, vAMPM As String, vCompany As String, vQty As String, vCode As String, vWeight As Variant
         Dim inDate As Variant, manuRaw As String, manuNo As String
-        
+
         vDue = GetDateRightOfLabel(wsSrc, Array("納期", "納*期", "納　期"))
         vAMPM = CStr(wsSrc.Range("L4").text)
         vCompany = GetCompanyFromRangeOrShape(wsSrc, "C3:I4")          ' ★社名：範囲走査＋図形も見る
         vQty = BuildPlusJoinLimited(wsSrc.Range("K6:K19"), 7)          ' ★数量：K6:K19、最大7要素
 
         Dim rgKg As Range
-        Set rgKg = wsSrc.Range("M20")  ' ← 元データの「テーブル質量(kg) の合計」セル
-        
-        vWeight = KgCellToTon_1dp(rgKg)   ' ← ここで t に変換（小数1桁、0.0→0.1）
-        
+        Set rgKg = wsSrc.Range("M20")                                  ' テーブル質量(kg)の合計セル
+        vWeight = KgCellToTon_1dp(rgKg)                                ' tに変換（小数1桁、0.0→0.1）
+
         manuRaw = GetTextRightOfLabel(wsSrc, Array("製造番号", "製*造*番*号"), 8)
         manuNo = GetDigits(manuRaw)
-        
+
         inDate = GetDateRightOfLabel(wsSrc, Array("入荷日", "入*荷*日"))
         Dim mmddS As String
         mmddS = NormalizeMMDD_Slash(inDate)
-        
+
         vCode = Right$(manuNo, 3) & mmddS
 
-        Debug.Print "sheet=" & wsSrc.Name & _
-        " 納期=" & CStr(GetDateRightOfLabel(wsSrc, Array("納期", "納*期", "納　期"))) & _
-        " 製造番号=" & GetTextRightOfLabel(wsSrc, Array("製造番号", "製*造*番*号"), 8)
-
-        
-        ' vCode は既に Right$(manuNo,3) & NormalizeMMDD_Slash(inDate) で作成済み
-        ' 出力は最後にまとめて整頓して差し込む（既存は消さない）
+        ' 統合用に収集（既存は消さない）
+        ' ※ vDue が空/不正なら CDate で落ちるので、必要ならここに防御を入れてください
         recs.Add Array(fpath, CDate(vDue), CStr(vAMPM), CStr(vCompany), CStr(vQty), CStr(vCode), vWeight)
 
+        Progress_Update done, Progress_TotalUnits(), "閉じています: " & ShortPath(fpath)
         wbSrc.Close SaveChanges:=False
         Set wbSrc = Nothing
 
@@ -219,6 +253,7 @@ SRC_ERR:
         On Error Resume Next
         If Not wbSrc Is Nothing Then wbSrc.Close SaveChanges:=False
         On Error GoTo 0
+
         wsOut.Cells(logRow, "A").Value = fpath
         wsOut.Cells(logRow, "E").Value = "ERROR: " & Err.Description
         wsOut.Cells(logRow, "I").Value = "ERROR"
@@ -226,23 +261,51 @@ SRC_ERR:
         Err.Clear
 
 CONT:
-        On Error GoTo 0
+        On Error GoTo EH
     Next i
 
-    Application.Calculation = prevCalc
-    Application.DisplayAlerts = True
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
-
+    '==== 9) 統合・整頓・罫線（ここでもフォーム表示を出す） ====
     If wbOut.path <> "" Then On Error Resume Next: wbOut.Save: On Error GoTo 0
 
-    If recs.Count > 0 Then Call IntegrateRecords_KeepExisting(wsOut, outStartRow, recs, Date)
-    
-    Call ApplyBorderLayoutFromTemplate(wsOut, 5, "A", "H", 6, "G")
+    If recs.Count > 0 Then
 
-    Call ProgressEnd
+        ' 後工程の“目盛り”を追加（％が急に変わるのは仕様）
+        ' ※本当にバーを動かすには、各Sub内部で Progress_Step を呼ぶ必要があります（下に追記例あり）
+        Progress_AddTotal 30    ' 統合・整頓のぶん（目安）
+        Progress_AddTotal 20    ' 罫線のぶん（目安）
+
+        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "書き込み中（出荷予定表へ反映）..."
+        Call IntegrateRecords_KeepExisting(wsOut, outStartRow, recs, Date)
+
+        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "罫線/レイアウト適用中..."
+        Call ApplyBorderLayoutFromTemplate(wsOut, 5, "A", "H", 6, "G")
+
+        ' 後工程が終わったので、見た目上の進捗も進める（内部Stepが無い場合の最低限）
+        Progress_Step "後処理完了", 50   ' ← 30+20 を一気に消化（内部でStepを入れるなら削除OK）
+    End If
+
+    '==== 10) 終了 ====
+    Progress_EndOK "完了しました。"
+
+    Application.Calculation = prevCalc
+    Application.DisplayAlerts = prevDisplayAlerts
+    Application.EnableEvents = prevEnableEvents
+    Application.ScreenUpdating = prevScreenUpdating
 
     MsgBox "完了しました。", vbInformation
+    Exit Sub
+
+EH:
+    ' 例外でも必ず復帰・フォームを閉じる
+    On Error Resume Next
+    Progress_Close
+    Application.Calculation = prevCalc
+    Application.DisplayAlerts = prevDisplayAlerts
+    Application.EnableEvents = prevEnableEvents
+    Application.ScreenUpdating = prevScreenUpdating
+    On Error GoTo 0
+
+    MsgBox "エラー: " & Err.Description, vbExclamation
 End Sub
 
 '=========================
@@ -2079,5 +2142,75 @@ Private Function IR_DayOnlyFromB(ByVal v As Variant) As String
 
 EH:
     IR_DayOnlyFromB = ""
+End Function
+
+'UI用のプログレス群
+Public Sub Progress_Begin(ByVal initialTotal As Long, ByVal firstInfo As String)
+    gProgTotalUnits = IIf(initialTotal <= 0, 1, initialTotal)
+    gProgDoneUnits = 0
+    Progress_Show
+    Progress_Update 0, gProgTotalUnits, firstInfo
+End Sub
+
+Public Sub Progress_AddTotal(ByVal addUnits As Long)
+    If addUnits <= 0 Then Exit Sub
+    gProgTotalUnits = gProgTotalUnits + addUnits
+    If gProgTotalUnits < 1 Then gProgTotalUnits = 1
+    Progress_Update gProgDoneUnits, gProgTotalUnits, ""   ' 表示だけ更新（%が急に変でもOK）
+End Sub
+
+Public Sub Progress_Step(Optional ByVal info As String = "", Optional ByVal inc As Long = 1)
+    If inc < 1 Then inc = 1
+    gProgDoneUnits = gProgDoneUnits + inc
+    If gProgDoneUnits > gProgTotalUnits Then gProgDoneUnits = gProgTotalUnits
+    Progress_Update gProgDoneUnits, gProgTotalUnits, info
+End Sub
+
+Public Sub Progress_EndOK(Optional ByVal info As String = "完了しました。")
+    Progress_Update gProgTotalUnits, gProgTotalUnits, info
+    Progress_Close
+End Sub
+
+Public Function Progress_TotalUnits() As Long
+    Progress_TotalUnits = gProgTotalUnits
+End Function
+
+Public Sub Progress_Show()
+    On Error Resume Next
+    Set gProg = New frmProgress
+    gProg.Show vbModeless
+    On Error GoTo 0
+End Sub
+
+Public Sub Progress_Update(ByVal done As Long, ByVal total As Long, ByVal info As String)
+    If gProg Is Nothing Then Exit Sub
+    gProg.SetProgress done, total, info
+End Sub
+
+Public Function Progress_CancelRequested() As Boolean
+    If gProg Is Nothing Then
+        Progress_CancelRequested = False
+    Else
+        Progress_CancelRequested = gProg.CancelRequested
+    End If
+End Function
+
+Public Sub Progress_Close()
+    On Error Resume Next
+    If Not gProg Is Nothing Then Unload gProg
+    Set gProg = Nothing
+    On Error GoTo 0
+End Sub
+
+Public Function ShortPath(ByVal s As String) As String
+    If Len(s) <= 70 Then
+        ShortPath = s
+    Else
+        ShortPath = Left$(s, 25) & " … " & Right$(s, 40)
+    End If
+End Function
+
+Public Function Progress_DoneUnits() As Long
+    Progress_DoneUnits = gProgDoneUnits
 End Function
 
