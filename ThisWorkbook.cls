@@ -7,7 +7,6 @@ Attribute VB_GlobalNameSpace = False
 Attribute VB_Creatable = False
 Attribute VB_PredeclaredId = True
 Attribute VB_Exposed = True
-'V1.1
 Option Explicit
 
 '================ 設定（必要に応じて変更） ================
@@ -19,13 +18,11 @@ Private Const WATCH_E As String = "E2:E1000"  ' E列の監視範囲（部分強調）
 Private Const STAMP_TEXT As String = "☆"      ' A列に書くスタンプ文字
 Private Const EXCLUDE_SHEETS As String = "書式ルール用,原紙"   ' 例: "設定,マスター"
 ' E列で太字・赤にしたい語（カンマ区切り）。例: "至急,重要,確認"
-Private Const E_KEYWORDS_CSV As String = "急ぎ,AZ,一部納期変更,納期変更,変更,客先手配便,路線便出荷,YG便,発注"
+Private Const E_KEYWORDS_CSV As String = "急ぎ,AZ,納期変更,変更,客先手配便,路線便出荷,YG便,発注"
 '===========================================================
 
-
-'▼ ブック全体：B/G/H/E列の変更を監視
 Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
-    On Error GoTo CleanExit
+  On Error GoTo CleanExit
 
     ' 行の挿入/削除など「行全体」操作が原因の変更は一切処理しない
     If IsRowInsertDeleteChange(Target, Sh) Then Exit Sub
@@ -80,7 +77,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
             Dim hCell As Range, aCell As Range
             Set hCell = Sh.Cells(c.row, "H")
             Set aCell = Sh.Cells(c.row, "A")
-            ApplyStampByWeight hCell, aCell, STAMP_TEXT
+            'ApplyStampByWeight hCell, aCell, STAMP_TEXT
         Next
     End If
 
@@ -89,7 +86,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
     If Not rng Is Nothing Then
         For Each c In rng.Cells
             Dim aCell2 As Range: Set aCell2 = Sh.Cells(c.row, "A")
-            ApplyStampByWeight c, aCell2, STAMP_TEXT
+            'ApplyStampByWeight c, aCell2, STAMP_TEXT
         Next
     End If
 
@@ -102,11 +99,9 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
             End If
         Next
     End If
-
 CleanExit:
     Application.EnableEvents = True
 End Sub
-
 
 '================== 行操作スキップ判定 ==================
 ' 行の挿入/削除など「行全体が対象」の変更を検知して True を返す
@@ -151,27 +146,27 @@ Private Function WeekdayJP(ByVal d As Date) As String
     WeekdayJP = Choose(n, "日", "月", "火", "水", "木", "金", "土")
 End Function
 
-
-'================== A列マーク制御（重量で判断） ==================
-Private Sub ApplyStampByWeight(ByVal hCell As Range, ByVal aCell As Range, ByVal stamp As String)
-    If HasWeightInput(hCell) Then
-        aCell.Value = stamp                 ' 重量が“入力”されていれば表示
-    Else
-        If Not IsRedFont(aCell) Then        ' 赤は消さない
-            aCell.ClearContents             ' 重量が無ければ削除
-        End If
-    End If
-End Sub
-
-' 「重量が入力されているか」を判定：数式でなく、非空で、数値
-Private Function HasWeightInput(ByVal hCell As Range) As Boolean
-    If hCell Is Nothing Then Exit Function
-    If hCell.HasFormula Then Exit Function
-    Dim s As String: s = Trim$(CStr(hCell.Value))
-    If Len(s) = 0 Then Exit Function
-    If IsNumeric(s) Then HasWeightInput = True
-End Function
-
+'現在別マクロにて制御しているのでコメントアウト中
+''================== A列マーク制御（重量で判断） ==================
+'Private Sub ApplyStampByWeight(ByVal hCell As Range, ByVal aCell As Range, ByVal stamp As String)
+'    If HasWeightInput(hCell) Then
+'        aCell.Value = stamp                 ' 重量が“入力”されていれば表示
+'    Else
+'        If Not IsRedFont(aCell) Then        ' 赤は消さない
+'            aCell.ClearContents             ' 重量が無ければ削除
+'        End If
+'    End If
+'End Sub
+'
+'' 「重量が入力されているか」を判定：数式でなく、非空で、数値
+'Private Function HasWeightInput(ByVal hCell As Range) As Boolean
+'    If hCell Is Nothing Then Exit Function
+'    If hCell.HasFormula Then Exit Function
+'    Dim s As String: s = Trim$(CStr(hCell.Value))
+'    If Len(s) = 0 Then Exit Function
+'    If IsNumeric(s) Then HasWeightInput = True
+'End Function
+'
 
 '================== 書式ヘルパ ==================
 ' 赤文字判定（条件付き書式も考慮）
@@ -213,12 +208,10 @@ End Function
 Private Function EnsureNyukaAfterDate(ByVal s As String) As String
     Dim re As Object: Set re = CreateObject("VBScript.RegExp")
     Dim m As Object, out As String, pos As Long
-    Dim pat As String
-    
-    ' 3桁コード + 月/日 を拾う（/ と ／対応、日付は 1-12 / 1-31）
-    pat = "(\d{3,4})((?:0?[1-9]|1[0-2])[/／](?:3[01]|[12]\d|0?[1-9]))"          ' 変種: "\d{1,2}[/／\-.]\d{1,2}"
+    Dim coreDate As String
+    coreDate = "\d{1,2}/\d{1,2}"              ' 変種: "\d{1,2}[/／\-.]\d{1,2}"
 
-    re.Pattern = pat
+    re.pattern = coreDate
     re.Global = True
     re.IgnoreCase = False
 
@@ -228,96 +221,75 @@ Private Function EnsureNyukaAfterDate(ByVal s As String) As String
         Dim next2 As String: next2 = NextNonSpaceTwo(s, en)
 
         If next2 = "入荷" Then
-            out = out & Mid$(s, pos, en - pos + 1)
+            out = out & mid$(s, pos, en - pos + 1)
         Else
-            out = out & Mid$(s, pos, en - pos + 1) & "入荷"
+            out = out & mid$(s, pos, en - pos + 1) & "入荷"
         End If
         pos = en + 1
     Next
-    out = out & Mid$(s, pos)
+    out = out & mid$(s, pos)
 
     EnsureNyukaAfterDate = out
 End Function
 
 ' 「MM/DD入荷」だけを1パスで括弧化。数字は触らない／二重括弧にしない
-' 「MM/DD入荷」だけを括弧化（コードは括弧の外）
 Private Function WrapDateOnly_KeepCode(ByVal s As String, ByVal parL As String, ByVal parR As String) As String
     Dim re As Object: Set re = CreateObject("VBScript.RegExp")
     Dim m As Object, out As String, pos As Long
-    Dim pat As String
+    Dim core As String
+    core = "\d{1,2}/\d{1,2}入荷"               ' 変種: "\d{1,2}[/／\-.]\d{1,2}入荷"
 
-    ' ★末尾のスペースは入れない★
-    ' 3～4桁コード + 月/日入荷（/ と ／対応、日付は 1-12 / 1-31、2桁日優先）
-    pat = "(\d{3,4})((?:0?[1-9]|1[0-2])[/／](?:3[01]|[12]\d|0?[1-9])入荷)"
-
-    re.Pattern = pat
+    re.pattern = core
     re.Global = True
     re.IgnoreCase = False
 
     out = "": pos = 1
     For Each m In re.Execute(s)
-        Dim st As Long, en As Long
-        st = m.FirstIndex + 1
-        en = st + m.Length - 1
-
-        Dim code As String, dateNyuka As String
-        code = m.SubMatches(0)       ' 401
-        dateNyuka = m.SubMatches(1)  ' 2/3入荷
-
-        ' 日付入荷部分の開始/終了位置（1-based）
-        Dim dateSt As Long, dateEn As Long
-        dateSt = st + Len(code)
-        dateEn = dateSt + Len(dateNyuka) - 1
-
-        ' すでに（ … ）や( … )で囲まれているかを、日付入荷の前後で判定
+        Dim st As Long, en As Long: st = m.FirstIndex + 1: en = st + m.Length - 1
         Dim chL As String, chR As String
-        chL = PrevNonSpaceChar(s, dateSt)
-        chR = NextNonSpaceChar(s, dateEn)
+        chL = PrevNonSpaceChar(s, st)
+        chR = NextNonSpaceChar(s, en)
 
         If (chL = "（" Or chL = "(") And (chR = "）" Or chR = ")") Then
-            ' 既に括弧済みなら、そのまま
-            out = out & Mid$(s, pos, en - pos + 1)
+            out = out & mid$(s, pos, en - pos + 1)
         Else
-            ' コードは外、日付入荷だけ括弧
-            out = out & Mid$(s, pos, st - pos) & code & parL & dateNyuka & parR
+            out = out & mid$(s, pos, st - pos) & parL & m.Value & parR
         End If
-
         pos = en + 1
     Next
+    out = out & mid$(s, pos)
 
-    out = out & Mid$(s, pos)
     WrapDateOnly_KeepCode = out
 End Function
-
 
 ' 左側の直近 非空白1文字
 Private Function PrevNonSpaceChar(ByVal s As String, ByVal idx As Long) As String
     Dim i As Long: i = idx - 1
-    Do While i >= 1 And Mid$(s, i, 1) = " "
+    Do While i >= 1 And mid$(s, i, 1) = " "
         i = i - 1
     Loop
-    If i >= 1 Then PrevNonSpaceChar = Mid$(s, i, 1) Else PrevNonSpaceChar = ""
+    If i >= 1 Then PrevNonSpaceChar = mid$(s, i, 1) Else PrevNonSpaceChar = ""
 End Function
 
 ' 右側の直近 非空白1文字
 Private Function NextNonSpaceChar(ByVal s As String, ByVal idx As Long) As String
     Dim i As Long: i = idx + 1
-    Do While i <= Len(s) And Mid$(s, i, 1) = " "
+    Do While i <= Len(s) And mid$(s, i, 1) = " "
         i = i + 1
     Loop
-    If i <= Len(s) Then NextNonSpaceChar = Mid$(s, i, 1) Else NextNonSpaceChar = ""
+    If i <= Len(s) Then NextNonSpaceChar = mid$(s, i, 1) Else NextNonSpaceChar = ""
 End Function
 
 ' 右側の直近 非空白2文字（"入荷"検出用）
 Private Function NextNonSpaceTwo(ByVal s As String, ByVal idx As Long) As String
     Dim i As Long: i = idx + 1
-    Do While i <= Len(s) And Mid$(s, i, 1) = " "
+    Do While i <= Len(s) And mid$(s, i, 1) = " "
         i = i + 1
     Loop
     If i + 1 <= Len(s) Then
-        NextNonSpaceTwo = Mid$(s, i, 2)
+        NextNonSpaceTwo = mid$(s, i, 2)
     ElseIf i <= Len(s) Then
-        NextNonSpaceTwo = Mid$(s, i, 1)
+        NextNonSpaceTwo = mid$(s, i, 1)
     Else
         NextNonSpaceTwo = ""
     End If

@@ -1,15 +1,10 @@
 Attribute VB_Name = "AutoInport"
-'V_1.5
+'V_1.6
 Option Explicit
 
 Private gProgTotal As Long
 Private gProgStart As Single
 Private gAliasDict As Object
-
-'プログレス用宣言
-Private gProgTotalUnits As Long
-Private gProgDoneUnits As Long
-Private gProg As frmProgress
 
 '=========================
 ' 初期セットアップ（設定シート作成）
@@ -107,10 +102,6 @@ Public Sub Run_製造票_出荷予定表()
     Dim hasHeader As Boolean
     hasHeader = CBool(IIf(wsCfg.Range("B3").Value = "", True, wsCfg.Range("B3").Value))
 
-    Dim csvCharset As String
-    csvCharset = Trim$(CStr(wsCfg.Range("B4").Value2))
-    If Len(csvCharset) = 0 Then csvCharset = "auto" '（現方式ではExcelで開くので参考値）
-
     Dim outBookPath As String: outBookPath = CleanPath(CStr(wsCfg.Range("B6").Value2))
     Dim outSheetName As String: outSheetName = Trim$(CStr(wsCfg.Range("B7").Value2))
     If Len(outSheetName) = 0 Then outSheetName = "支承 出荷予定表"
@@ -120,19 +111,13 @@ Public Sub Run_製造票_出荷予定表()
 
     Dim srcSheetName As String: srcSheetName = Trim$(CStr(wsCfg.Range("B10").Value2))
     Dim addrCompany As String: addrCompany = Trim$(CStr(wsCfg.Range("B11").Value2))
-    Dim addrDue As String: addrDue = Trim$(CStr(wsCfg.Range("B12").Value2))
     Dim addrAMPM As String: addrAMPM = Trim$(CStr(wsCfg.Range("B13").Value2))
     Dim addrQty As String: addrQty = Trim$(CStr(wsCfg.Range("B14").Value2))
-    Dim addrK3 As String: addrK3 = Trim$(CStr(wsCfg.Range("B15").Value2))
-    Dim addrManu As String: addrManu = Trim$(CStr(wsCfg.Range("B16").Value2))
     Dim addrWeight As String: addrWeight = Trim$(CStr(wsCfg.Range("B17").Value2))
 
     If addrCompany = "" Then addrCompany = "C3:I4"
-    If addrDue = "" Then addrDue = "K4"
     If addrAMPM = "" Then addrAMPM = "L4"
     If addrQty = "" Then addrQty = "K6:K19"
-    If addrK3 = "" Then addrK3 = "K3"
-    If addrManu = "" Then addrManu = "L1:N1"
     If addrWeight = "" Then addrWeight = "M20"
 
     '==== 3) CSV 4列目からパス一覧 ====
@@ -159,9 +144,8 @@ Public Sub Run_製造票_出荷予定表()
         If wsOut.Visible <> xlSheetVisible Then Set wsOut = GetFirstVisibleSheet(wbOut)
     End If
 
-    '==== 5) 進捗フォーム開始 ====
-    Progress_Begin total, "準備中..."
-    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "CSV読込完了: " & total & "件 / 出力先: " & wbOut.Name & "!" & wsOut.Name
+    '==== 5) 進捗（フェーズ：読込）====
+    Progress_PhaseBegin total, "読込", "CSV読込完了: " & total & "件 / 出力先: " & wbOut.Name & "!" & wsOut.Name
 
     '==== 6) 高速化 ====
     Application.ScreenUpdating = False
@@ -177,55 +161,52 @@ Public Sub Run_製造票_出荷予定表()
     If logRow < outStartRow Then logRow = outStartRow - 1
     logRow = logRow + 1
 
-    '==== 8) メインループ ====
+    '==== 8) メインループ（読込）====
     Dim lb As Long, ub As Long
     lb = LBound(paths): ub = UBound(paths)
 
     Dim i As Long
+    Dim done As Long: done = 0
+
     For i = lb To ub
 
-        Dim fpath As String
-        Dim stepInfo As String
-        stepInfo = ""
+        done = done + 1
 
+        Dim fpath As String
         fpath = PathFromVariant(paths(i))
 
-        ' キャンセル（任意）
         If Progress_CancelRequested() Then
             Err.Raise vbObjectError + 513, , "ユーザーによりキャンセルされました"
         End If
 
         If Len(fpath) = 0 Then
-            stepInfo = "空パスをスキップ"
+            Progress_PhaseSet done, total, "空パスをスキップ"
             GoTo CONT
         End If
 
-        ' 表示（※この時点ではステップを進めない）
-        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "読込中: " & ShortPath(fpath)
+        Progress_PhaseSet done, total, "読込中: " & ShortPath(fpath)
 
         If Not FileExistsSmart(fpath) Then
-            ' 見つからない場合：ログ行に残す（A～H内に収める）
             wsOut.Cells(logRow, "A").Value = fpath
             wsOut.Cells(logRow, "E").Value = "NOT_FOUND"
             logRow = logRow + 1
-
-            stepInfo = "NOT_FOUND: " & ShortPath(fpath)
+            Progress_PhaseSet done, total, "NOT_FOUND: " & ShortPath(fpath)
             GoTo CONT
         End If
 
         Dim wbSrc As Workbook, wsSrc As Worksheet
         On Error GoTo SRC_ERR
 
-        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "開いています: " & ShortPath(fpath)
+        Progress_PhaseSet done, total, "開いています: " & ShortPath(fpath)
         Set wbSrc = Workbooks.Open(Filename:=fpath, ReadOnly:=True, UpdateLinks:=0, AddToMru:=False)
 
         If Len(srcSheetName) > 0 Then
             Set wsSrc = wbSrc.Worksheets(srcSheetName)
         Else
-            Set wsSrc = FindSeizoSheet(wbSrc)  ' ★自動で製造票シートを探す
+            Set wsSrc = FindSeizoSheet(wbSrc)
         End If
 
-        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "抽出中: " & ShortPath(fpath)
+        Progress_PhaseSet done, total, "抽出中: " & ShortPath(fpath)
 
         ' 抽出
         Dim vDue As Variant, vAMPM As String, vCompany As String, vQty As String, vCode As String, vWeight As Variant
@@ -240,11 +221,10 @@ Public Sub Run_製造票_出荷予定表()
             wbSrc.Close SaveChanges:=False
             Set wbSrc = Nothing
 
-            stepInfo = "ERROR: 納期取得不可"
+            Progress_PhaseSet done, total, "ERROR: 納期取得不可"
             GoTo CONT
         End If
 
-        ' ★設定アドレスを反映（固定参照をやめる）
         vAMPM = CStr(wsSrc.Range(addrAMPM).text)
         vCompany = GetCompanyFromRangeOrShape(wsSrc, addrCompany)
         vQty = BuildPlusJoinLimited(wsSrc.Range(addrQty), 7)
@@ -262,13 +242,12 @@ Public Sub Run_製造票_出荷予定表()
 
         vCode = Right$(manuNo, 3) & mmddS
 
-        ' 統合用に収集（既存は消さない）
         recs.Add Array(fpath, CDate(vDue), CStr(vAMPM), CStr(vCompany), CStr(vQty), CStr(vCode), vWeight)
 
         wbSrc.Close SaveChanges:=False
         Set wbSrc = Nothing
 
-        stepInfo = "OK: " & ShortPath(fpath)
+        Progress_PhaseSet done, total, "OK: " & ShortPath(fpath)
         GoTo CONT
 
 SRC_ERR:
@@ -280,36 +259,31 @@ SRC_ERR:
         wsOut.Cells(logRow, "E").Value = "ERROR: " & Err.Description
         logRow = logRow + 1
 
-        stepInfo = "ERROR: " & Err.Description
+        Progress_PhaseSet done, total, "ERROR: " & Err.Description
 
 CONT:
-        ' ★ここで必ず1ステップ進める（分母＝ファイル数と一致させる）
-        Progress_Step stepInfo, 1
         On Error GoTo EH
-
     Next i
 
-    '==== 9) 統合・罫線（後処理も表示＆少し進む） ====
+    '==== 9) 統合・罫線（フェーズごとにリセット）====
     If wbOut.path <> "" Then On Error Resume Next: wbOut.Save: On Error GoTo 0
 
     If recs.Count > 0 Then
 
-        ' 書き込み（統合）工程の目盛りを追加（1レコード=1）
-        Progress_AddTotal recs.Count
-        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "書き込み中（出荷予定表へ反映）..."
+        '--- 書き込みフェーズ（0→100%にリセット）---
+        Progress_PhaseBegin recs.Count, "書き込み", "書き込み中（出荷予定表へ反映）..."
         Call IntegrateRecords_KeepExisting(wsOut, outStartRow, recs, Date)
-        Progress_Step "書き込み完了", 1
+        Progress_PhaseSet recs.Count, recs.Count, "書き込み完了"
 
-        Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "罫線/レイアウト適用中..."
+        '--- 罫線フェーズ（0→100%にリセット）---
+        Progress_PhaseBegin 1, "罫線", "罫線/レイアウト適用中..."
         Call ApplyBorderLayoutFromTemplate(wsOut, 5, "A", "H", 6, "G")
-        Progress_Step "罫線適用完了", 1
+        Progress_PhaseSet 1, 1, "罫線適用完了"
 
-        ' 仕上げ
-        Progress_Step "後処理完了", 1
     End If
 
     '==== 10) 終了 ====
-    Progress_EndOK "完了しました。"
+    Progress_Close
 
     Application.Calculation = prevCalc
     Application.DisplayAlerts = prevDisplayAlerts
@@ -320,7 +294,6 @@ CONT:
     Exit Sub
 
 EH:
-    ' 例外でも必ず復帰・フォームを閉じる
     On Error Resume Next
     Progress_Close
     Application.Calculation = prevCalc
@@ -1157,10 +1130,10 @@ Public Sub IntegrateRecords_KeepExisting( _
 
     Dim n As Long: n = recs.Count
 
-    ' 表示（ステップは進めない）
-    On Error Resume Next
-    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "書き込み準備中…（整列）"
-    On Error GoTo 0
+    '========================
+    ' 1) 配列へ展開 → 並べ替え
+    '========================
+    Progress_PhaseSet 0, n, "書き込み準備中…（整列）"
 
     Dim arr() As Variant
     ReDim arr(1 To n, 1 To 9) ' 1:path 2:dueDate 3:ampm 4:company 5:qty 6:code 7:weight 8:companyKey 9:ampmRank
@@ -1181,78 +1154,99 @@ Public Sub IntegrateRecords_KeepExisting( _
         arr(i, 9) = IR_AMPMRank(CStr(v(2)))
     Next i
 
-    ' 日付→(D列の順)→会社名キーで整列して投入
     IR_QSortRec arr, 1, n
 
-    '==== ここからが「書き込み本体」：進捗を細かく動かす ====
-    On Error Resume Next
-    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "書き込み中… 0/" & n
-    On Error GoTo 0
+    '========================
+    ' 2) 書き込み本体（呼び出し側で PhaseBegin 済み前提）
+    '========================
+    Progress_PhaseSet 0, n, "書き込み中… 0/" & n
 
-    Dim pending As Long
-    Dim lastTick As Single
-    pending = 0
-    lastTick = Timer
+    Dim touched As Object
+    Set touched = CreateObject("Scripting.Dictionary")
+    touched.CompareMode = 1 ' TextCompare
+
+    Dim pending As Long: pending = 0
+    Dim lastTick As Single: lastTick = Timer
 
     For i = 1 To n
 
-        IR_InsertOne ws, dataStartRow, CDate(arr(i, 2)), baseDate, _
+        Dim d As Date
+        d = DateValue(CDate(arr(i, 2)))
+
+        IR_InsertOne ws, dataStartRow, d, baseDate, _
                      CStr(arr(i, 3)), CStr(arr(i, 4)), CStr(arr(i, 5)), CStr(arr(i, 6)), arr(i, 7)
 
-        ' キャンセル（任意）
+        ' 触った日付ブロック（m/d）を記録（整頓の対象）
+        touched(Format$(d, "m/d")) = True
+
         If Progress_CancelRequested() Then
             Err.Raise vbObjectError + 513, , "ユーザーによりキャンセルされました"
         End If
 
-        ' バッチで進捗を進める（遅くならないよう間引き）
         pending = pending + 1
 
-        ' 10件ごと、または0.2秒以上経過で更新
         If pending >= 10 Or (Timer - lastTick) >= 0.2 Then
-            Progress_Step "書き込み中… " & i & "/" & n, pending
+            Progress_PhaseStep "書き込み中… " & i & "/" & n, pending
             pending = 0
             lastTick = Timer
         End If
-
     Next i
 
-    ' 残りをフラッシュ
     If pending > 0 Then
-        Progress_Step "書き込み中… " & n & "/" & n, pending
+        Progress_PhaseStep "書き込み中… " & n & "/" & n, pending
         pending = 0
     End If
 
-    '==== ブロック内整頓（ここも長いなら “表示だけ” 更新） ====
-    On Error Resume Next
-    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "整頓中（ブロック並べ替え）..."
-    On Error GoTo 0
+    Progress_PhaseSet n, n, "書き込み完了"
 
-    ' ブロック内を「朝→AM→昼→PM→夕」順に並べ直し、会社ごとに1行空ける
-    '==== ブロック内整頓（ここは画面更新ONにする） ====
+    '========================
+    ' 3) 整頓（Marquee：ループバー）＋ 画面更新ON
+    '========================
     Dim prevSU As Boolean
     prevSU = Application.ScreenUpdating
-    
-    On Error GoTo TIDY_EH
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
-    DoEvents
-    
-    Progress_Update Progress_DoneUnits(), Progress_TotalUnits(), "整頓中..."
-    
-    ' ブロック内を「朝→AM→昼→PM→夕」順に並べ直し、会社ごとに1行空ける
-    IR_NormalizeAllBlocks ws, dataStartRow
-    IR_ShowWeekdayOnlyOnBlockTop ws, dataStartRow   ' ★追加
-    
-TIDY_EH:
-    ' ここは必ず元に戻す（Run側は基本False運用なのでprevSU=Falseに戻る）
-    Application.ScreenUpdating = prevSU
-    If Err.Number <> 0 Then Err.Raise Err.Number, Err.Source, Err.Description
 
+    On Error GoTo TIDY_EH
+
+    Progress_MarqueeBegin "整頓", "整頓中..."
+    'Application.ScreenUpdating = True
+    DoEvents
+
+    ' ★更新があったブロックだけ整頓
+    IR_NormalizeAllBlocks ws, dataStartRow, touched
+
+    ' ★曜日はブロック先頭のみ表示
+    IR_ShowWeekdayOnlyOnBlockTop ws, dataStartRow
+
+    Progress_MarqueeEnd
+    Application.ScreenUpdating = prevSU
+    Exit Sub
+
+TIDY_EH:
+    On Error Resume Next
+    Progress_MarqueeEnd
+    Application.ScreenUpdating = prevSU
+    On Error GoTo 0
+    Err.Raise Err.Number, Err.Source, Err.Description
 End Sub
 
 '========================================================
 ' 1件を「日付ブロック」に差し込み（既存は消さない）
 '========================================================
+
+' 指定範囲で vCode（G列）が一致する行を探す
+Private Function IR_FindRowByCodeInRange(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long, ByVal vCode As String) As Long
+    Dim r As Long
+    vCode = Trim$(vCode)
+    If Len(vCode) = 0 Then Exit Function
+    If r2 < r1 Then Exit Function
+    For r = r1 To r2
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = vCode Then
+            IR_FindRowByCodeInRange = r
+            Exit Function
+        End If
+    Next r
+End Function
+
 Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal dueDate As Date, ByVal baseDate As Date, _
                          ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant)
 
@@ -1276,6 +1270,16 @@ Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVa
         totalRow = IR_EnsureTotalRow(ws, startRow, md)
     End If
     If totalRow > 0 Then IR_EnsureBlankAroundTotal ws, totalRow
+
+    ' ★同じ vCode（G列）が既にあるなら「挿入」ではなく「更新」
+    Dim hitRow As Long
+    hitRow = IR_FindRowByCodeInRange(ws, startRow, totalRow - 1, vCode)
+    If hitRow > 0 Then
+        IR_WriteDataRow ws, hitRow, md, dueDate, ampm, company, qty, vCode, weight
+        If totalRow > 0 Then IR_UpdateTotal ws, startRow, totalRow
+        Exit Sub
+    End If
+
     ' ★新規ブロックの先頭が「日付だけの行」なら、その行をそのままデータ行として使う
     If IR_IsDatePlaceholderRow(ws, startRow, md) Then
         IR_WriteDataRow ws, startRow, md, dueDate, ampm, company, qty, vCode, weight
@@ -1817,59 +1821,6 @@ Private Sub ForceDottedVerticalBothSides(ByVal ws As Worksheet, ByVal startRow A
     End With
 End Sub
 
-' 日付ブロックの先頭行だけ曜日(C列)を表示し、それ以外は空欄にする
-' - B列：日付
-' - C列：曜日（例：(月)）
-' - G列が「計」の行はブロック終端として扱い、曜日は消す
-Public Sub IR_ShowWeekdayOnlyOnBlockTop(ByVal ws As Worksheet, ByVal dataStartRow As Long)
-    If ws Is Nothing Then Exit Sub
-
-    Dim lastRow As Long
-    lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
-    If lastRow < dataStartRow Then Exit Sub
-
-    Dim prevDate As Date
-    Dim hasPrev As Boolean
-    hasPrev = False
-
-    Dim r As Long
-    For r = dataStartRow To lastRow
-
-        Dim g As String
-        g = Trim$(CStr(ws.Cells(r, "G").Value2))
-
-        ' 「計」行はブロックの終わり扱い（次は新ブロック）
-        If g = "計" Then
-            ws.Cells(r, "C").Value = ""
-            hasPrev = False
-            GoTo NEXT_R
-        End If
-
-        Dim b As Variant
-        b = ws.Cells(r, "B").Value2
-
-        If IsDate(b) Then
-            Dim d As Date
-            d = DateValue(CDate(b))
-
-            If (Not hasPrev) Or (d <> prevDate) Then
-                ' ブロック先頭：曜日を表示
-                ws.Cells(r, "C").Value = "(" & Format$(d, "aaa") & ")"
-                prevDate = d
-                hasPrev = True
-            Else
-                ' ブロック内の2行目以降：曜日は空欄
-                ws.Cells(r, "C").Value = ""
-            End If
-        Else
-            ' 日付が無い行（空行や見出し等）は曜日を消す
-            ws.Cells(r, "C").Value = ""
-        End If
-
-NEXT_R:
-    Next r
-End Sub
-
 '=========================
 ' ブロック内整頓：D列の並び順＆会社ごと空行
 '=========================
@@ -1893,7 +1844,7 @@ Private Function IR_AMPMRank(ByVal s As String) As Long
     End If
 End Function
 
-Private Sub IR_NormalizeAllBlocks(ByVal ws As Worksheet, ByVal dataStartRow As Long)
+Private Sub IR_NormalizeAllBlocks(ByVal ws As Worksheet, ByVal dataStartRow As Long, Optional ByVal touched As Object = Nothing)
     If ws Is Nothing Then Exit Sub
 
     Dim lastRow As Long
@@ -1904,6 +1855,10 @@ Private Sub IR_NormalizeAllBlocks(ByVal ws As Worksheet, ByVal dataStartRow As L
     r = dataStartRow
 
     Do While r <= lastRow
+
+        ' Marquee（整頓中）を回す：未開始なら内部で何もしない
+        Progress_MarqueeTick "整頓中...", 0.04
+
         Dim md As String
         md = Trim$(CStr(ws.Cells(r, "B").Value2))
 
@@ -1912,10 +1867,25 @@ Private Sub IR_NormalizeAllBlocks(ByVal ws As Worksheet, ByVal dataStartRow As L
             Dim totalRow As Long: totalRow = IR_FindTotalRow(ws, startRow, md)
 
             If totalRow > 0 Then
-                IR_NormalizeOneBlock ws, startRow, totalRow, md
-                ' 再計算して次へ（行が増減するため）
-                lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
-                r = IR_FindTotalRow(ws, startRow, md) + 1
+
+                Dim doNormalize As Boolean
+                doNormalize = True
+                If Not touched Is Nothing Then
+                    If touched.Count > 0 Then
+                        doNormalize = touched.Exists(md)
+                    End If
+                End If
+
+                If doNormalize Then
+                    IR_NormalizeOneBlock ws, startRow, totalRow, md
+                    ' 再計算して次へ（行が増減するため）
+                    lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
+                    r = IR_FindTotalRow(ws, startRow, md) + 1
+                Else
+                    ' スキップ時はブロック末尾の次へ
+                    r = totalRow + 1
+                End If
+
             Else
                 r = r + 1
             End If
@@ -1928,14 +1898,19 @@ End Sub
 Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, ByVal totalRow As Long, ByVal md As String)
     If totalRow <= startRow Then Exit Sub
 
-    ' データ行を回収（空行は除外）
-    ' f[^sis?Oj（ReDim Preserveは禁止なので Collection 経由にする）
+    ' --- Marquee（滑らかさ優先：高頻度Tick） ---
+    Progress_MarqueeTick "整頓中… " & md, 0.03
+
+    '========================
+    ' 1) データ回収（空行除外）
+    '========================
     Dim rows As Collection: Set rows = New Collection
     Dim rr As Long
-    
+
     For rr = startRow To totalRow - 1
+        If (rr Mod 50) = 0 Then Progress_MarqueeTick "整頓中… " & md, 0.03
+
         If IR_IsRowBlank(ws, rr) = False Then
-            ' 計行などは除外（必要なら条件は調整）
             If CStr(ws.Cells(rr, "G").Value2) <> "v" Then
                 Dim v(1 To 13) As Variant
                 v(1) = ws.Cells(rr, "A").Value2
@@ -1946,96 +1921,121 @@ Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, 
                 v(6) = ws.Cells(rr, "F").Value2
                 v(7) = ws.Cells(rr, "G").Value2
                 v(8) = ws.Cells(rr, "H").Value2
+
                 Dim ali As String, d As Long, h As Long, sr As Long
                 IR_SplitAliasAndDayFromE CStr(ws.Cells(rr, "E").Value2), ali, d, h, sr
-                
-                v(9) = IR_CompanyKey(ali)                          ' 略称のみキー（会社グループ）
-                v(10) = IR_AMPMRank(CStr(ws.Cells(rr, "D").Value2)) ' 朝AM昼PM夕
-                v(11) = d                                          ' 日
-                v(12) = h                                          ' ハイフン有(1)/無(0) → 無が先
-                v(13) = sr                                         ' A/B/C順位
-                
+
+                v(9) = IR_CompanyKey(ali)
+                v(10) = IR_AMPMRank(CStr(ws.Cells(rr, "D").Value2))
+                v(11) = d
+                v(12) = h
+                v(13) = sr
+
                 rows.Add v
             End If
         End If
     Next rr
-    
-    Dim cnt As Long: cnt = rows.Count
-    Dim tmp() As Variant
-    
-    If cnt > 0 Then
-        ReDim tmp(1 To cnt, 1 To 13)
-        Dim i As Long, c As Long
-        For i = 1 To cnt
-            Dim vv As Variant
-            vv = rows(i) ' vv は 1 To 10 の1次元配列
-            For c = 1 To 13
-                tmp(i, c) = vv(c)
-            Next c
-        Next i
-    End If
 
-    ' まず、startRow～(totalRow-1) を一旦削除（計行だけ残す）
+    Dim cnt As Long: cnt = rows.Count
+
+    '========================
+    ' 2) startRow～(totalRow-1) を削除（計行だけ残す）
+    '========================
+    Progress_MarqueeTick "整頓中（並べ替え）… " & md, 0.03
     ws.rows(startRow).Resize(totalRow - startRow).Delete Shift:=xlShiftUp
 
-    ' ここで計行は startRow に移動している
+    ' ここで計行は startRow に移動
     Dim newTotalRow As Long: newTotalRow = startRow
 
     If cnt = 0 Then
-        ' データが無い場合でも計を更新して終了
         IR_UpdateTotal ws, startRow, newTotalRow
         Exit Sub
     End If
 
-    ' rank→会社キーで整列
+    '========================
+    ' 3) tmp へ詰めてソート
+    '========================
+    Dim tmp() As Variant
+    ReDim tmp(1 To cnt, 1 To 13)
+
+    Dim i As Long, c As Long
+    For i = 1 To cnt
+        If (i Mod 200) = 0 Then Progress_MarqueeTick "整頓中（整列）… " & md, 0.03
+
+        Dim vv As Variant
+        vv = rows(i)
+        For c = 1 To 13
+            tmp(i, c) = vv(c)
+        Next c
+    Next i
+
     IR_QSortData tmp, 1, cnt
 
-    ' 会社グループ数を数える（空行挿入用）
+    '========================
+    ' 4) 会社グループ数→必要行数算出
+    '========================
     Dim groups As Long: groups = 1
     For i = 2 To cnt
         If CStr(tmp(i, 9)) <> CStr(tmp(i - 1, 9)) Then groups = groups + 1
     Next i
 
     Dim needRows As Long
-    needRows = cnt + (groups - 1) ' グループ間の空行
+    needRows = cnt + (groups - 1)
 
-    ' 計行の上に必要行数を挿入して枠を確保
+    ' 計行の上に必要行数を挿入
+    Progress_MarqueeTick "整頓中（枠確保）… " & md, 0.03
     ws.rows(startRow).Resize(needRows).Insert Shift:=xlShiftDown
     newTotalRow = startRow + needRows
 
-    ' データを書き戻し（会社が変わったら1行空ける）
-    Dim writeRow As Long: writeRow = startRow
+    '========================
+    ' 5) 一括書き戻し（A:H） ←ここが滑らかさの本命
+    '========================
+    Progress_MarqueeTick "整頓中（書き戻し）… " & md, 0.03
+
+    Dim out() As Variant
+    ReDim out(1 To needRows, 1 To 8) ' A:H
+
+    Dim outR As Long
+    outR = 1
+
+    ' 会社変わりで空行を入れながら out に詰める
     For i = 1 To cnt
+        If (i Mod 50) = 0 Then Progress_MarqueeTick "整頓中（書き戻し）… " & md & " " & i & "/" & cnt, 0.03
+
         If i > 1 Then
             If CStr(tmp(i, 9)) <> CStr(tmp(i - 1, 9)) Then
-                ' 会社が変わる → 1行空ける（writeRow は空行として残す）
-                writeRow = writeRow + 1
+                outR = outR + 1 ' 空行（outは初期値Emptyなので何もしなくてOK）
             End If
         End If
 
-        ws.Cells(writeRow, "A").Value2 = tmp(i, 1)
-        ws.Cells(writeRow, "B").Value2 = tmp(i, 2)
-        ws.Cells(writeRow, "C").Value2 = tmp(i, 3)
-        ws.Cells(writeRow, "D").Value2 = tmp(i, 4)
-        ws.Cells(writeRow, "E").Value2 = tmp(i, 5)
-        ws.Cells(writeRow, "F").Value2 = tmp(i, 6)
-        ws.Cells(writeRow, "G").Value2 = tmp(i, 7)
-        ws.Cells(writeRow, "H").Value2 = tmp(i, 8)
+        out(outR, 1) = tmp(i, 1) 'A
+        out(outR, 2) = tmp(i, 2) 'B
+        out(outR, 3) = tmp(i, 3) 'C
+        out(outR, 4) = tmp(i, 4) 'D
+        out(outR, 5) = tmp(i, 5) 'E
+        out(outR, 6) = tmp(i, 6) 'F
+        out(outR, 7) = tmp(i, 7) 'G
+        out(outR, 8) = tmp(i, 8) 'H
 
-        writeRow = writeRow + 1
+        outR = outR + 1
     Next i
 
-    ' 計行の位置を取り直してSUM更新
+    ' 一括書き込み（A:H）
+    ws.Range(ws.Cells(startRow, "A"), ws.Cells(startRow + needRows - 1, "H")).Value2 = out
+
+    '========================
+    ' 6) 計行再検索→SUM更新・空行確保
+    '========================
+    Progress_MarqueeTick "整頓中（合計更新）… " & md, 0.03
+
     newTotalRow = IR_FindTotalRow(ws, startRow, md)
     If newTotalRow > 0 Then IR_UpdateTotal ws, startRow, newTotalRow
-    
-    ' --- 整頓後、計行の位置がずれている可能性があるので再検索 ---
+
     totalRow = IR_FindTotalRow(ws, startRow, md)
-    If totalRow > 0 Then
-        IR_EnsureBlankAroundTotal ws, totalRow
-    End If
+    If totalRow > 0 Then IR_EnsureBlankAroundTotal ws, totalRow
 
 End Sub
+
 
 Private Sub IR_QSortData(ByRef a() As Variant, ByVal first As Long, ByVal last As Long)
     Dim i As Long, j As Long
@@ -2289,72 +2289,100 @@ EH:
     IR_DayOnlyFromB = ""
 End Function
 
-'UI用のプログレス群
-Public Sub Progress_Begin(ByVal initialTotal As Long, ByVal firstInfo As String)
-    gProgTotalUnits = IIf(initialTotal <= 0, 1, initialTotal)
-    gProgDoneUnits = 0
-    Progress_Show
-    Progress_Update 0, gProgTotalUnits, firstInfo
+' 日付ブロックの先頭行だけ曜日(C列)を表示し、それ以外は空欄にする
+' - B列：日付
+' - C列：曜日（例：(月)）
+' - G列が「計」の行はブロック終端として扱い、曜日は消す
+Public Sub IR_ShowWeekdayOnlyOnBlockTop(ByVal ws As Worksheet, ByVal dataStartRow As Long)
+    If ws Is Nothing Then Exit Sub
+
+    Dim lastRow As Long
+    lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
+    If lastRow < dataStartRow Then Exit Sub
+
+    Dim prevDate As Date
+    Dim hasPrev As Boolean
+    hasPrev = False
+
+    Dim r As Long
+    For r = dataStartRow To lastRow
+
+        Dim g As String
+        g = Trim$(CStr(ws.Cells(r, "G").Value2))
+
+        ' 「計」行はブロックの終わり扱い（次は新ブロック）
+        If g = "計" Then
+            ws.Cells(r, "C").Value = ""
+            hasPrev = False
+            GoTo NEXT_R
+        End If
+
+        Dim b As Variant
+        b = ws.Cells(r, "B").Value2
+
+        If IsDate(b) Then
+            Dim d As Date
+            d = DateValue(CDate(b))
+
+            If (Not hasPrev) Or (d <> prevDate) Then
+                ' ブロック先頭：曜日を表示
+                ws.Cells(r, "C").Value = "(" & Format$(d, "aaa") & ")"
+                prevDate = d
+                hasPrev = True
+            Else
+                ' ブロック内の2行目以降：曜日は空欄
+                ws.Cells(r, "C").Value = ""
+            End If
+        Else
+            ' 日付が無い行（空行や見出し等）は曜日を消す
+            ws.Cells(r, "C").Value = ""
+        End If
+
+NEXT_R:
+    Next r
 End Sub
 
-Public Sub Progress_AddTotal(ByVal addUnits As Long)
-    If addUnits <= 0 Then Exit Sub
-    gProgTotalUnits = gProgTotalUnits + addUnits
-    If gProgTotalUnits < 1 Then gProgTotalUnits = 1
-    Progress_Update gProgDoneUnits, gProgTotalUnits, ""   ' 表示だけ更新（%が急に変でもOK）
-End Sub
-
-Public Sub Progress_Step(Optional ByVal info As String = "", Optional ByVal inc As Long = 1)
-    If inc < 1 Then inc = 1
-    gProgDoneUnits = gProgDoneUnits + inc
-    If gProgDoneUnits > gProgTotalUnits Then gProgDoneUnits = gProgTotalUnits
-    Progress_Update gProgDoneUnits, gProgTotalUnits, info
-End Sub
-
-Public Sub Progress_EndOK(Optional ByVal info As String = "完了しました。")
-    Progress_Update gProgTotalUnits, gProgTotalUnits, info
-    Progress_Close
-End Sub
-
-Public Function Progress_TotalUnits() As Long
-    Progress_TotalUnits = gProgTotalUnits
-End Function
-
-Public Sub Progress_Show()
-    On Error Resume Next
-    Set gProg = New frmProgress
-    gProg.Show vbModeless
-    On Error GoTo 0
-End Sub
-
-Public Sub Progress_Update(ByVal done As Long, ByVal total As Long, ByVal info As String)
-    If gProg Is Nothing Then Exit Sub
-    gProg.SetProgress done, total, info
-End Sub
-
-Public Function Progress_CancelRequested() As Boolean
-    If gProg Is Nothing Then
-        Progress_CancelRequested = False
-    Else
-        Progress_CancelRequested = gProg.CancelRequested
+'========================================================
+' 表示用：長いパスを短くして返す（実ファイルパスは変更しない）
+' 例: \\server\share\folder1\...\folderN\file.xlsx
+'========================================================
+Public Function ShortPath(ByVal p As String, Optional ByVal maxLen As Long = 70) As String
+    p = Trim$(CStr(p))
+    If Len(p) = 0 Then
+        ShortPath = ""
+        Exit Function
     End If
-End Function
 
-Public Sub Progress_Close()
-    On Error Resume Next
-    If Not gProg Is Nothing Then Unload gProg
-    Set gProg = Nothing
-    On Error GoTo 0
-End Sub
-
-Public Function ShortPath(ByVal s As String) As String
-    If Len(s) <= 70 Then
-        ShortPath = s
-    Else
-        ShortPath = Left$(s, 25) & " … " & Right$(s, 40)
+    If maxLen < 20 Then maxLen = 20
+    If Len(p) <= maxLen Then
+        ShortPath = p
+        Exit Function
     End If
-End Function
 
-Public Function Progress_DoneUnits() As Long
-    Progress_DoneUnits = gProgDoneUnits
+    Dim sep As String
+    sep = Application.PathSeparator   ' "\" のこと
+
+    ' 末尾（ファイル名＋直前フォルダあたり）を優先して残す
+    Dim tailLen As Long
+    tailLen = maxLen \ 2
+    If tailLen < 25 Then tailLen = 25
+    If tailLen > maxLen - 10 Then tailLen = maxLen - 10
+
+    Dim headLen As Long
+    headLen = maxLen - 3 - tailLen
+    If headLen < 10 Then headLen = 10
+
+    Dim head As String, tail As String
+    head = Left$(p, headLen)
+    tail = Right$(p, tailLen)
+
+    ' なるべく区切り "\" の直前/直後で切る（見た目を自然に）
+    Dim i As Long
+    i = InStrRev(head, sep)
+    If i >= 3 Then head = Left$(head, i)
+
+    i = InStr(tail, sep)
+    If i >= 2 Then tail = mid$(tail, i)
+
+    ShortPath = head & "..." & tail
 End Function
