@@ -1160,6 +1160,8 @@ Public Sub IntegrateRecords_KeepExisting( _
     ' 2) 書き込み本体（呼び出し側で PhaseBegin 済み前提）
     '========================
     Progress_PhaseSet 0, n, "書き込み中… 0/" & n
+    Application.ScreenUpdating = True
+    Application.EnableEvents = True
 
     Dim touched As Object
     Set touched = CreateObject("Scripting.Dictionary")
