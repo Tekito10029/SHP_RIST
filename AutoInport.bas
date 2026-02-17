@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_1.6
+'V_1.7
 Option Explicit
 
 Private gProgTotal As Long
@@ -1160,7 +1160,7 @@ Public Sub IntegrateRecords_KeepExisting( _
     ' 2) 書き込み本体（呼び出し側で PhaseBegin 済み前提）
     '========================
     Progress_PhaseSet 0, n, "書き込み中… 0/" & n
-    Application.ScreenUpdating = True
+    'Application.ScreenUpdating = True
     Application.EnableEvents = True
 
     Dim touched As Object
@@ -1214,6 +1214,7 @@ Public Sub IntegrateRecords_KeepExisting( _
     DoEvents
 
     ' ★更新があったブロックだけ整頓
+    If dataStartRow < 1 Then dataStartRow = 1
     IR_NormalizeAllBlocks ws, dataStartRow, touched
 
     ' ★曜日はブロック先頭のみ表示
@@ -1336,16 +1337,21 @@ End Sub
 '========================================================
 Private Sub IR_WriteDataRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As String, ByVal dueDate As Date, _
                             ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant)
-    ' A列の既存ルールがある場合は空のままでもOK。必要なら "5m"
     If Len(Trim$(CStr(ws.Cells(r, "A").Value2))) = 0 Then ws.Cells(r, "A").Value = "☆"
 
-    ws.Cells(r, "B").Value = md
-    ws.Cells(r, "C").Value = IR_JpDow(dueDate)  ' "(月)" 等
+    ' ★B列を文字列として固定
+    With ws.Cells(r, "B")
+        .NumberFormat = "@"
+        .Value2 = md
+    End With
+
+    ws.Cells(r, "C").Value = IR_JpDow(dueDate)
     ws.Cells(r, "D").Value = ampm
+
     Dim ali As String
     ali = IR_ToCompanyAlias(company)
-    
-    ws.Cells(r, "E").Value2 = ali & "  " & IR_DayOnlyFromB(ws.Cells(r, "B").Value2)
+
+    ws.Cells(r, "E").Value2 = ali & "  " & IR_DayOnlyFromB(ws.Cells(r, "B").text)
     ws.Cells(r, "F").Value = qty
     ws.Cells(r, "G").Value = vCode
     ws.Cells(r, "H").Value = weight
@@ -1363,14 +1369,15 @@ End Sub
 Private Function IR_CreateNewDateBlock(ByVal ws As Worksheet, ByVal insertRow As Long, ByVal md As String, ByVal dueDate As Date) As Long
     If insertRow < 5 Then insertRow = 5
 
-    ' データ行 + 空 + 計 + 空
     ws.rows(insertRow).Resize(4).Insert Shift:=xlShiftDown
 
-    ' データ行は後で入れるのでここでは日付だけ（startRowとして返す）
-    ws.Cells(insertRow, "B").Value = md
+    ' ★B列を文字列として固定
+    With ws.Cells(insertRow, "B")
+        .NumberFormat = "@"
+        .Value2 = md
+    End With
     ws.Cells(insertRow, "C").Value = IR_JpDow(dueDate)
 
-    ' 計行
     ws.Cells(insertRow + 2, "G").Value = "計"
     ws.Cells(insertRow + 2, "H").Formula = "=SUM(H" & insertRow & ":H" & (insertRow + 1) & ")"
 
@@ -1384,33 +1391,50 @@ Private Function IR_FindBlockStart(ByVal ws As Worksheet, ByVal dataStartRow As 
     Dim lastRow As Long
     lastRow = LastUsedRowValues_NoTemplate(ws, "A", "H")
     If lastRow < dataStartRow Then Exit Function
+    If dataStartRow < 1 Then dataStartRow = 1
 
     Dim r As Long
     For r = dataStartRow To lastRow
-        If Trim$(CStr(ws.Cells(r, "B").Value2)) = md Then
-            ' 「計」行ではない想定（Bは通常空だが念のため）
+        If IR_MDText(ws.Cells(r, "B"), Date) = md Then
             IR_FindBlockStart = r
             Exit Function
         End If
     Next r
 End Function
 
-Private Function IR_FindTotalRow(ByVal ws As Worksheet, ByVal startRow As Long, ByVal md As String) As Long
+Function IR_FindTotalRow(ByVal ws As Worksheet, ByVal startRow As Long, ByVal md As String) As Long
+    If ws Is Nothing Then Exit Function
+
+    ' ★行0防止
+    If startRow < 1 Then startRow = 1
+
     Dim lastRow As Long
     lastRow = LastUsedRowValues_NoTemplate(ws, "A", "H")
-    If lastRow < startRow Then Exit Function
+
+    ' Findが何も見つけない場合は0になるので、そこで終了
+    If lastRow < startRow Or lastRow < 1 Then Exit Function
+    If lastRow > ws.rows.Count Then lastRow = ws.rows.Count
 
     Dim r As Long
     For r = startRow To lastRow
-        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then
+        Dim g As Variant
+        g = ws.Cells(r, 7).Value2  'G列（数値指定で安全）
+        If VarType(g) = vbError Then g = ""
+
+        If Trim$(CStr(g)) = "計" Then
             IR_FindTotalRow = r
             Exit Function
         End If
+
         ' 次の日付に入ったら打ち切り（計が無いケース）
         If r > startRow Then
-            Dim b As String: b = Trim$(CStr(ws.Cells(r, "B").Value2))
-            If IR_LooksLikeMD(b) Then
-                If b <> md Then Exit Function
+            Dim b As Variant
+            b = ws.Cells(r, 2).Value2 'B列
+            If VarType(b) = vbError Then b = ""
+            Dim bs As String: bs = Trim$(CStr(b))
+
+            If IR_LooksLikeMD(bs) Then
+                If bs <> md Then Exit Function
             End If
         End If
     Next r
@@ -1426,7 +1450,7 @@ Private Function IR_EnsureTotalRow(ByVal ws As Worksheet, ByVal startRow As Long
     Dim ins As Long: ins = lastRow + 1
     Dim r As Long
     For r = startRow To lastRow
-        Dim b As String: b = Trim$(CStr(ws.Cells(r, "B").Value2))
+        Dim b As String: b = IR_MDText(ws.Cells(r, "B"), Date)
         If IR_LooksLikeMD(b) And b <> md Then
             ins = r
             Exit For
@@ -1455,7 +1479,7 @@ Private Function IR_FindInsertRowForNewDate(ByVal ws As Worksheet, ByVal dataSta
     Dim r As Long
     For r = dataStartRow To lastRow
         Dim md As String
-        md = Trim$(CStr(ws.Cells(r, "B").Value2))
+        md = IR_MDText(ws.Cells(r, "B"), baseDate)
         If IR_LooksLikeMD(md) Then
             Dim d As Date
             d = IR_MDToDate(md, baseDate)
@@ -1564,14 +1588,14 @@ End Sub
 ' ★新規日付ブロック作成時にできる「日付だけ入った先頭行」を判定
 '   （B=md かつ D/E/F/G/H が空 ならプレースホルダ扱い）
 Private Function IR_IsDatePlaceholderRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As String) As Boolean
-    If Trim$(CStr(ws.Cells(r, "B").Value2)) <> md Then Exit Function
+    If IR_MDText(ws.Cells(r, "B"), Date) <> md Then Exit Function
     If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then Exit Function
-    
+
     Dim c As Variant
     For Each c In Array("D", "E", "F", "G", "H")
         If Len(Trim$(CStr(ws.Cells(r, CStr(c)).Value2))) > 0 Then Exit Function
     Next c
-    
+
     IR_IsDatePlaceholderRow = True
 End Function
 
@@ -1683,6 +1707,35 @@ Private Sub IR_SwapRow(ByRef a() As Variant, ByVal i As Long, ByVal j As Long)
         a(j, c) = t
     Next c
 End Sub
+
+' B列のセルから「m/d」文字列を安定して取り出す（数値日付でもOK）
+Private Function IR_MDText(ByVal c As Range, ByVal baseDate As Date) As String
+    On Error GoTo EH
+
+    If c Is Nothing Then Exit Function
+
+    Dim v As Variant
+    v = c.Value2
+
+    If Len(Trim$(CStr(v))) = 0 Then
+        IR_MDText = ""
+        Exit Function
+    End If
+
+    If IsDate(v) Then
+        IR_MDText = Format$(CDate(v), "m/d")
+    Else
+        ' 見た目通りを優先（2/12 のような表示文字列を得られる）
+        IR_MDText = Trim$(CStr(c.text))
+    End If
+
+    IR_MDText = Replace(IR_MDText, "／", "/")
+    Exit Function
+
+EH:
+    IR_MDText = ""
+End Function
+
 
 Private Function LastUsedRowValues_NoTemplate(ByVal ws As Worksheet, ByVal colFirst As String, ByVal colLast As String) As Long
     Dim rng As Range: Set rng = ws.Range(colFirst & ":" & colLast)
