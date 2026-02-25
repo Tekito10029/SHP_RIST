@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_1.7
+'V_1.8  数量列挙にキー文字の付与
 Option Explicit
 
 Private gProgTotal As Long
@@ -817,40 +817,159 @@ End Function
 ' 数量：K6:K19を上から走査し、最大7要素を「+」連結
 '================================================
 Private Function BuildPlusJoinLimited(ByVal rng As Range, ByVal maxItems As Long) As String
-    Dim parts() As String
-    ReDim parts(1 To 1)
-    Dim n As Long: n = 0
+    ' 互換用ラッパー（運用側の呼び出しはそのままでOK）
+    BuildPlusJoinLimited = BuildPlusJoinLimited_WithMarks(rng, maxItems)
+End Function
+
+Private Function BuildPlusJoinLimited_WithMarks(ByVal rng As Range, ByVal maxItems As Long) As String
+    ' 仕様:
+    ' ・数量を「+」で連結（最大 maxItems 個）
+    ' ・同じ行の G:J（結合セル想定）に特定キーワードが含まれる場合、数量の前にプレフィックス付与
+    ' ・同一プレフィックスが連続した場合は プレフィックス(数量+数量) で括弧まとめ
+    ' ・出力は「プレフィックス無し」→「プレフィックス有り」の順に整頓して連結
+
+    Dim ws As Worksheet: Set ws = rng.Worksheet
+
+    ' キーワード → プレフィックス（設定シート D:E）
+    Dim kws() As String, prefs() As String
+    LoadPrefixRules kws, prefs
+
+    Dim normal() As String, marked() As String
+    ReDim normal(1 To 1)
+    ReDim marked(1 To 1)
+    Dim nNorm As Long: nNorm = 0
+    Dim nMark As Long: nMark = 0
+
+    Dim validCnt As Long: validCnt = 0
+
+    Dim curPref As String: curPref = ""
+    Dim runQty() As String
+    ReDim runQty(1 To 1)
+    Dim runN As Long: runN = 0
 
     Dim c As Range
     For Each c In rng.Cells
-        Dim v As Variant: v = c.Value2
-        If IsError(v) Then GoTo CONT
+        Dim sQty As String
+        sQty = Trim$(CStr(c.Value2))
+        If sQty <> "" Then
+            ' 「計」等が数量欄に入るケースを避けたい場合はここで判定を追加してください
+            validCnt = validCnt + 1
 
-        Dim s As String: s = Trim$(CStr(v))
-        If Len(s) = 0 Then GoTo CONT
+            Dim desc As String
+            desc = Trim$(CStr(ws.Cells(c.row, "G").Value2))   ' 結合セルの先頭（G）を参照
 
-        ' 「計」「合計」などを除外（必要なら増やせます）
-        If s Like "*計*" Or s Like "*合計*" Then GoTo CONT
+            Dim p As String
+            p = FindPrefix(desc, kws, prefs)
 
-        ' 数値は 2.0 → 2
-        If IsNumeric(v) Then s = CStr(CLng(v))
+            If p = "" Then
+                nNorm = nNorm + 1
+                ReDim Preserve normal(1 To nNorm)
+                normal(nNorm) = sQty
+            Else
+                ' プレフィックス有りは連続分をまとめる
+                If curPref = "" Then
+                    curPref = p
+                    runN = 1
+                    ReDim runQty(1 To 1)
+                    runQty(1) = sQty
+                ElseIf p = curPref Then
+                    runN = runN + 1
+                    ReDim Preserve runQty(1 To runN)
+                    runQty(runN) = sQty
+                Else
+                    ' 直前の連続ランを確定
+                    nMark = nMark + 1
+                    ReDim Preserve marked(1 To nMark)
+                    marked(nMark) = FormatPrefRun(curPref, runQty, runN)
 
-        n = n + 1
-        If n = 1 Then
-            parts(1) = s
-        Else
-            ReDim Preserve parts(1 To n)
-            parts(n) = s
+                    ' 新しいラン開始
+                    curPref = p
+                    runN = 1
+                    ReDim runQty(1 To 1)
+                    runQty(1) = sQty
+                End If
+            End If
+
+            If validCnt >= maxItems Then Exit For
         End If
-
-        If n >= maxItems Then Exit For
-CONT:
     Next c
 
+    ' 最後のランを確定
+    If curPref <> "" And runN > 0 Then
+        nMark = nMark + 1
+        ReDim Preserve marked(1 To nMark)
+        marked(nMark) = FormatPrefRun(curPref, runQty, runN)
+    End If
+
+    Dim out As String
+    out = ""
+    If nNorm > 0 Then out = Join(normal, "+")
+    If nMark > 0 Then
+        If out <> "" Then
+            out = out & "+" & Join(marked, "+")
+        Else
+            out = Join(marked, "+")
+        End If
+    End If
+
+    BuildPlusJoinLimited_WithMarks = out
+End Function
+
+Private Sub LoadPrefixRules(ByRef kws() As String, ByRef prefs() As String)
+    ' 設定シート D列=キーワード / E列=プレフィックス
+    ' 無い場合は空。最低限の既定例として「シボウ→S」を入れる。
+    Dim wb As Workbook: Set wb = ThisWorkbook
+    Dim ws As Worksheet
+
+    On Error Resume Next
+    Set ws = wb.Worksheets("設定")
+    On Error GoTo 0
+
+    Dim n As Long: n = 0
+
+    If Not ws Is Nothing Then
+        Dim r As Long
+        r = 2
+        Do While Trim$(CStr(ws.Cells(r, "D").Value2)) <> "" Or Trim$(CStr(ws.Cells(r, "E").Value2)) <> ""
+            Dim k As String: k = Trim$(CStr(ws.Cells(r, "D").Value2))
+            Dim p As String: p = Trim$(CStr(ws.Cells(r, "E").Value2))
+            If k <> "" And p <> "" Then
+                n = n + 1
+                ReDim Preserve kws(1 To n)
+                ReDim Preserve prefs(1 To n)
+                kws(n) = k
+                prefs(n) = p
+            End If
+            r = r + 1
+        Loop
+    End If
+
     If n = 0 Then
-        BuildPlusJoinLimited = ""
+        ReDim kws(1 To 1)
+        ReDim prefs(1 To 1)
+        kws(1) = "シボウ"
+        prefs(1) = "S"
+    End If
+End Sub
+
+Private Function FindPrefix(ByVal desc As String, ByRef kws() As String, ByRef prefs() As String) As String
+    Dim i As Long
+    For i = LBound(kws) To UBound(kws)
+        If kws(i) <> "" Then
+            If InStr(1, desc, kws(i), vbTextCompare) > 0 Then
+                FindPrefix = prefs(i)
+                Exit Function
+            End If
+        End If
+    Next i
+    FindPrefix = ""
+End Function
+
+Private Function FormatPrefRun(ByVal pref As String, ByRef runQty() As String, ByVal runN As Long) As String
+    If runN <= 1 Then
+        FormatPrefRun = pref & runQty(1)
     Else
-        BuildPlusJoinLimited = Join(parts, "+")
+        FormatPrefRun = pref & "(" & Join(runQty, "+") & ")"
     End If
 End Function
 
@@ -1736,7 +1855,6 @@ EH:
     IR_MDText = ""
 End Function
 
-
 Private Function LastUsedRowValues_NoTemplate(ByVal ws As Worksheet, ByVal colFirst As String, ByVal colLast As String) As Long
     Dim rng As Range: Set rng = ws.Range(colFirst & ":" & colLast)
     Dim f As Range
@@ -2090,7 +2208,6 @@ Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, 
     If totalRow > 0 Then IR_EnsureBlankAroundTotal ws, totalRow
 
 End Sub
-
 
 Private Sub IR_QSortData(ByRef a() As Variant, ByVal first As Long, ByVal last As Long)
     Dim i As Long, j As Long
