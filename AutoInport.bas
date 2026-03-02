@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_1.9  G1の日付を基準に表内のデータ削除
+'V_1.9.1  重複データを追加しないように変更
 Option Explicit
 
 Private gProgTotal As Long
@@ -17,7 +17,7 @@ Public Sub Setup_製造票_出荷予定表()
     Set ws = wb.Worksheets("設定")
     On Error GoTo 0
     If ws Is Nothing Then
-        Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+        Set ws = wb.Worksheets.Add(after:=wb.Worksheets(wb.Worksheets.Count))
         ws.Name = "設定"
     End If
 
@@ -1344,6 +1344,9 @@ Public Sub IntegrateRecords_KeepExisting( _
     ' ★曜日はブロック先頭のみ表示
     IR_ShowWeekdayOnlyOnBlockTop ws, dataStartRow
 
+    ' ★計行の直後は空白1行に統一（余分な空白は削除）
+    AI_FixBlankAfterTotals ws, dataStartRow
+
     Progress_MarqueeEnd
     Application.ScreenUpdating = prevSU
     Exit Sub
@@ -1374,6 +1377,46 @@ Private Function IR_FindRowByCodeInRange(ByVal ws As Worksheet, ByVal r1 As Long
     Next r
 End Function
 
+
+'========================================================
+' 重複除外（同日 + G列先頭3桁）
+'========================================================
+Private Function IR_Top3FromG(ByVal v As Variant) As String
+    ' Gセルから先頭3桁の数字を抽出（例: 512（02/27入荷）→512）
+    Dim s As String: s = Trim$(CStr(v))
+    If s = "" Then Exit Function
+
+    Dim re As Object: Set re = CreateObject("VBScript.RegExp")
+    re.Global = False
+    re.IgnoreCase = True
+    re.pattern = "^\s*(\d{3})"
+    If re.test(s) Then
+        IR_Top3FromG = re.Execute(s)(0).SubMatches(0)
+    End If
+End Function
+
+Private Function IR_ExistsSameDateTop3(ByVal ws As Worksheet, ByVal startRow As Long, ByVal endRow As Long, ByVal md As String, ByVal vCode As String) As Boolean
+    Dim key3 As String: key3 = IR_Top3FromG(vCode)
+    If key3 = "" Then Exit Function
+    If endRow < startRow Then Exit Function
+
+    Dim r As Long
+    For r = startRow To endRow
+        ' 空行/計行は除外
+        If IR_IsRowBlank(ws, r) = False Then
+            If Trim$(CStr(ws.Cells(r, "G").Value2)) <> "計" Then
+                ' 同日判定（Bは文字列で md が入っている想定）
+                If Trim$(CStr(ws.Cells(r, "B").Value2)) = md Then
+                    If IR_Top3FromG(ws.Cells(r, "G").Value2) = key3 Then
+                        IR_ExistsSameDateTop3 = True
+                        Exit Function
+                    End If
+                End If
+            End If
+        End If
+    Next r
+End Function
+
 Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal dueDate As Date, ByVal baseDate As Date, _
                          ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant)
 
@@ -1397,6 +1440,11 @@ Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVa
         totalRow = IR_EnsureTotalRow(ws, startRow, md)
     End If
     If totalRow > 0 Then IR_EnsureBlankAroundTotal ws, totalRow
+
+    ' ★重複除外：同日(B=md) かつ G列先頭3桁が一致する行が既にある場合は追加しない
+    If totalRow > 0 Then
+        If IR_ExistsSameDateTop3(ws, startRow, totalRow - 1, md, vCode) Then Exit Sub
+    End If
 
     ' ★同じ vCode（G列）が既にあるなら「挿入」ではなく「更新」
     Dim hitRow As Long
@@ -1863,7 +1911,7 @@ End Function
 Private Function LastUsedRowValues_NoTemplate(ByVal ws As Worksheet, ByVal colFirst As String, ByVal colLast As String) As Long
     Dim rng As Range: Set rng = ws.Range(colFirst & ":" & colLast)
     Dim f As Range
-    Set f = rng.Find(What:="*", After:=rng.Cells(1, 1), LookIn:=xlValues, LookAt:=xlPart, _
+    Set f = rng.Find(What:="*", after:=rng.Cells(1, 1), LookIn:=xlValues, LookAt:=xlPart, _
                      SearchOrder:=xlByRows, SearchDirection:=xlPrevious, MatchCase:=False)
     If f Is Nothing Then LastUsedRowValues_NoTemplate = 0 Else LastUsedRowValues_NoTemplate = f.row
 End Function
@@ -2603,6 +2651,56 @@ Private Function AI_TryParseDateLike(ByVal v As Variant, ByVal baseYear As Long,
 EH:
     AI_TryParseDateLike = False
 End Function
+
+
+'========================================================
+' 計行の直後を「空白1行」に統一（余分な空白は削除／無ければ挿入）
+'========================================================
+Private Sub AI_FixBlankAfterTotals(ByVal ws As Worksheet, ByVal dataStartRow As Long)
+    On Error GoTo EH
+    If ws Is Nothing Then Exit Sub
+    If dataStartRow < 1 Then dataStartRow = 1
+
+    Dim lastRow As Long
+    lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
+    If lastRow < dataStartRow Then Exit Sub
+
+    Dim r As Long
+    r = dataStartRow
+
+    Do While r <= lastRow
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then
+            Dim nextRow As Long: nextRow = r + 1
+
+            ' 直後に空白が無いなら1行挿入（次がデータ/日付行なら）
+            If nextRow <= lastRow Then
+                If WorksheetFunction.CountA(ws.Range("A" & nextRow & ":H" & nextRow)) <> 0 Then
+                    ws.rows(nextRow).Insert Shift:=xlShiftDown
+                    lastRow = lastRow + 1
+                End If
+            Else
+                ' 最終行が計なら1行足して終端を整える
+                ws.rows(nextRow).Insert Shift:=xlShiftDown
+                lastRow = lastRow + 1
+            End If
+
+            ' 余分な空白を削除（計の直後は必ず空白1行だけ残す）
+            Dim delStart As Long: delStart = r + 2
+            Do While delStart <= lastRow And WorksheetFunction.CountA(ws.Range("A" & delStart & ":H" & delStart)) = 0
+                ws.rows(delStart).Delete
+                lastRow = lastRow - 1
+            Loop
+
+            r = r + 2 ' 計 + 空白1行 を飛ばす
+        Else
+            r = r + 1
+        End If
+    Loop
+
+    Exit Sub
+EH:
+    ' 運用優先で無視
+End Sub
 
 Public Sub AI_DeleteDateBlocksBeforeG1(ByVal ws As Worksheet, _
                                       Optional ByVal firstDataRow As Long = 5, _
