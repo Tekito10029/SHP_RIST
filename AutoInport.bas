@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_1.8  数量列挙にキー文字の付与
+'V_1.9  G1の日付を基準に表内のデータ削除
 Option Explicit
 
 Private gProgTotal As Long
@@ -273,11 +273,15 @@ CONT:
         '--- 書き込みフェーズ（0→100%にリセット）---
         Progress_PhaseBegin recs.Count, "書き込み", "書き込み中（出荷予定表へ反映）..."
         Call IntegrateRecords_KeepExisting(wsOut, outStartRow, recs, Date)
+        '--- G1より前の日付ブロック削除（B列基準）---
+        Call AI_DeleteDateBlocksBeforeG1(wsOut, outStartRow, "B", "G1")
         Progress_PhaseSet recs.Count, recs.Count, "書き込み完了"
 
         '--- 罫線フェーズ（0→100%にリセット）---
         Progress_PhaseBegin 1, "罫線", "罫線/レイアウト適用中..."
         Call ApplyBorderLayoutFromTemplate(wsOut, 5, "A", "H", 6, "G")
+        '--- 念押し：罫線適用後にもう一度削除（表示/書式の再適用で戻るケース対策）---
+        Call AI_DeleteDateBlocksBeforeG1(wsOut, outStartRow, "B", "G1")
         Progress_PhaseSet 1, 1, "罫線適用完了"
 
     End If
@@ -289,6 +293,7 @@ CONT:
     Application.DisplayAlerts = prevDisplayAlerts
     Application.EnableEvents = prevEnableEvents
     Application.ScreenUpdating = prevScreenUpdating
+    AutoSetPrint
 
     MsgBox "完了しました。", vbInformation
     Exit Sub
@@ -1279,7 +1284,7 @@ Public Sub IntegrateRecords_KeepExisting( _
     ' 2) 書き込み本体（呼び出し側で PhaseBegin 済み前提）
     '========================
     Progress_PhaseSet 0, n, "書き込み中… 0/" & n
-    'Application.ScreenUpdating = True
+    Application.ScreenUpdating = True
     Application.EnableEvents = True
 
     Dim touched As Object
@@ -2557,4 +2562,162 @@ Public Function ShortPath(ByVal p As String, Optional ByVal maxLen As Long = 70)
     If i >= 2 Then tail = mid$(tail, i)
 
     ShortPath = head & "..." & tail
+End Function
+
+'==========================================================
+' B列の「日付ブロック」を、G1より前なら削除（空行・計行も含めて削除）
+' ブロック定義：
+'   - B列で新しい日付が現れた最初の行をブロック開始
+'   - 次に別の日付が現れた行の直前までがブロック
+'==========================================================
+
+Private Function AI_TryParseDateLike(ByVal v As Variant, ByVal baseYear As Long, ByRef outDate As Date) As Boolean
+    On Error GoTo EH
+    If IsDate(v) Then
+        outDate = DateValue(CDate(v))
+        AI_TryParseDateLike = True
+        Exit Function
+    End If
+
+    ' 例: "2/16" や "02/16" のように年が無い文字列 → baseYear を補完
+    Dim s As String
+    s = Trim$(CStr(v))
+    If s = "" Then GoTo EH
+
+    ' "/" "／" の両方対応
+    s = Replace$(s, "／", "/")
+
+    Dim parts() As String
+    parts = Split(s, "/")
+    If UBound(parts) <> 1 Then GoTo EH
+
+    Dim mm As Long, dd As Long
+    mm = CLng(parts(0))
+    dd = CLng(parts(1))
+    If mm < 1 Or mm > 12 Then GoTo EH
+    If dd < 1 Or dd > 31 Then GoTo EH
+
+    outDate = DateSerial(baseYear, mm, dd)
+    AI_TryParseDateLike = True
+    Exit Function
+EH:
+    AI_TryParseDateLike = False
+End Function
+
+Public Sub AI_DeleteDateBlocksBeforeG1(ByVal ws As Worksheet, _
+                                      Optional ByVal firstDataRow As Long = 5, _
+                                      Optional ByVal dateCol As String = "B", _
+                                      Optional ByVal g1Cell As String = "G1", _
+                                      Optional ByVal totalMarkCol As String = "G")
+
+    On Error GoTo EH
+
+    Dim threshold As Date
+    If IsDate(ws.Range(g1Cell).Value) Then
+        threshold = CDate(ws.Range(g1Cell).Value)
+    Else
+        Exit Sub
+    End If
+
+    Dim lastRow As Long
+    lastRow = ws.Cells(ws.rows.Count, dateCol).End(xlUp).row
+    If lastRow < firstDataRow Then Exit Sub
+
+    Dim r As Long
+    r = firstDataRow
+
+    Do While r <= lastRow
+        Dim d As Date
+        If AI_TryParseMonthDay(ws.Cells(r, dateCol).Value2, threshold, d) Then
+            Dim startRow As Long: startRow = r
+            Dim endRow As Long: endRow = AI_FindTotalRow(ws, startRow, lastRow, totalMarkCol)
+
+            ' 「計」行の後ろの空行も一緒に削除（見た目を詰める）
+            Dim rr As Long: rr = endRow + 1
+            Do While rr <= lastRow And AI_IsRowBlank(ws, rr, dateCol, totalMarkCol)
+                rr = rr + 1
+            Loop
+            Dim delEnd As Long: delEnd = rr - 1
+
+            If d < threshold Then
+                ws.rows(startRow & ":" & delEnd).Delete
+                lastRow = ws.Cells(ws.rows.Count, dateCol).End(xlUp).row
+                ' ここは行が詰まっているので r は進めない
+            Else
+                r = delEnd + 1
+            End If
+        Else
+            r = r + 1
+        End If
+    Loop
+
+    Exit Sub
+EH:
+    ' 何もしない（運用優先）
+End Sub
+
+Private Function AI_FindTotalRow(ByVal ws As Worksheet, ByVal startRow As Long, ByVal lastRow As Long, ByVal totalMarkCol As String) As Long
+    Dim i As Long
+    For i = startRow To lastRow
+        If Trim$(CStr(ws.Cells(i, totalMarkCol).Value2)) = "計" Then
+            AI_FindTotalRow = i
+            Exit Function
+        End If
+    Next
+    AI_FindTotalRow = startRow
+End Function
+
+Private Function AI_TryParseMonthDay(ByVal v As Variant, ByVal threshold As Date, ByRef outDate As Date) As Boolean
+    On Error GoTo FAIL
+
+    If IsDate(v) Then
+        outDate = CDate(v)
+        AI_TryParseMonthDay = True
+        Exit Function
+    End If
+
+    Dim s As String
+    s = Trim$(CStr(v))
+    If s = "" Then GoTo FAIL
+
+    ' 例: 2/24, 2／24, 2^24, 2/24(火) などから 月/日 を拾う
+    Dim re As Object: Set re = CreateObject("VBScript.RegExp")
+    re.Global = False
+    re.IgnoreCase = True
+    re.pattern = "([0-1]?\d)\s*[/／\^]\s*([0-3]?\d)"
+    If Not re.test(s) Then GoTo FAIL
+
+    Dim m As Object: Set m = re.Execute(s)(0)
+    Dim mm As Long: mm = CLng(m.SubMatches(0))
+    Dim dd As Long: dd = CLng(m.SubMatches(1))
+    If mm < 1 Or mm > 12 Then GoTo FAIL
+    If dd < 1 Or dd > 31 Then GoTo FAIL
+
+    Dim y As Long: y = Year(threshold)
+
+    ' 年またぎ推定（しきい値月との差が大きい場合は前年/翌年扱い）
+    If mm - Month(threshold) >= 6 Then
+        y = y - 1
+    ElseIf Month(threshold) - mm >= 6 Then
+        y = y + 1
+    End If
+
+    outDate = DateSerial(y, mm, dd)
+    AI_TryParseMonthDay = True
+    Exit Function
+
+FAIL:
+    AI_TryParseMonthDay = False
+End Function
+
+Private Function AI_IsRowBlank(ByVal ws As Worksheet, ByVal r As Long, ByVal dateCol As String, ByVal totalMarkCol As String) As Boolean
+    ' B～H あたりが空なら空行扱い（必要なら範囲は広げてOK）
+    Dim c As Variant
+    For Each c In Array("B", "C", "D", "E", "F", "G", "H")
+        If Trim$(CStr(ws.Cells(r, CStr(c)).Value2)) <> "" Then
+            AI_IsRowBlank = False
+            Exit Function
+        End If
+    Next
+    AI_IsRowBlank = True
 End Function
