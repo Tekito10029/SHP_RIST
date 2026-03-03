@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_1.9.1  重複データを追加しないように変更
+'V_2.0  V1.8～1.9までの実装とバグ修正
 Option Explicit
 
 Private gProgTotal As Long
@@ -922,7 +922,6 @@ End Function
 
 Private Sub LoadPrefixRules(ByRef kws() As String, ByRef prefs() As String)
     ' 設定シート D列=キーワード / E列=プレフィックス
-    ' 無い場合は空。最低限の既定例として「シボウ→S」を入れる。
     Dim wb As Workbook: Set wb = ThisWorkbook
     Dim ws As Worksheet
 
@@ -950,10 +949,7 @@ Private Sub LoadPrefixRules(ByRef kws() As String, ByRef prefs() As String)
     End If
 
     If n = 0 Then
-        ReDim kws(1 To 1)
-        ReDim prefs(1 To 1)
-        kws(1) = "シボウ"
-        prefs(1) = "S"
+
     End If
 End Sub
 
@@ -984,7 +980,7 @@ Private Function NormalizeMMDD_Slash(ByVal v As Variant) As String
     Dim d As Variant
     d = CoerceToDate(v)
     If IsDate(d) Then
-        NormalizeMMDD_Slash = Format$(CDate(d), "mm") & "/" & Format$(CDate(d), "dd")
+        NormalizeMMDD_Slash = Format$(CDate(d), "m") & "/" & Format$(CDate(d), "d")
         Exit Function
     End If
 
@@ -1333,7 +1329,7 @@ Public Sub IntegrateRecords_KeepExisting( _
 
     On Error GoTo TIDY_EH
 
-    Progress_MarqueeBegin "整頓", "整頓中..."
+    Progress_MarqueeBegin "整頓処理中...", "整頓中..."
     'Application.ScreenUpdating = True
     DoEvents
 
@@ -2657,50 +2653,54 @@ End Function
 ' 計行の直後を「空白1行」に統一（余分な空白は削除／無ければ挿入）
 '========================================================
 Private Sub AI_FixBlankAfterTotals(ByVal ws As Worksheet, ByVal dataStartRow As Long)
-    On Error GoTo EH
-    If ws Is Nothing Then Exit Sub
-    If dataStartRow < 1 Then dataStartRow = 1
+    ' AutoInport_exclude_top3_and_date_cp932_blankfix.bas の実装を使用
+    AI_EnsureSingleBlankAfterTotals ws, dataStartRow
+End Sub
+Private Sub AI_EnsureSingleBlankAfterTotals(ByVal ws As Worksheet, ByVal dataStartRow As Long)
+    ' 「計」行の上下 1 行を必ず空白に整形する
+    '  - 計行の直前：空白が 0 行なら 1 行挿入、2 行以上なら 1 行だけ残す
+    '  - 計行の直後：空白が 0 行なら 1 行挿入、2 行以上なら 1 行だけ残す
+    '
+    ' ※行の挿入/削除で行番号がズレるため、下から上へ処理する
 
     Dim lastRow As Long
     lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
     If lastRow < dataStartRow Then Exit Sub
 
     Dim r As Long
-    r = dataStartRow
-
-    Do While r <= lastRow
+    For r = lastRow To dataStartRow Step -1
         If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then
-            Dim nextRow As Long: nextRow = r + 1
 
-            ' 直後に空白が無いなら1行挿入（次がデータ/日付行なら）
-            If nextRow <= lastRow Then
-                If WorksheetFunction.CountA(ws.Range("A" & nextRow & ":H" & nextRow)) <> 0 Then
-                    ws.rows(nextRow).Insert Shift:=xlShiftDown
-                    lastRow = lastRow + 1
+            Dim tr As Long
+            tr = r
+
+            ' --- 上：空白を 1 行にそろえる ---
+            ' いったん直前の空白を全削除
+            Do While tr - 1 >= dataStartRow
+                If AI_IsRowBlank(ws, tr - 1, "B", "G") Then
+                    ws.rows(tr - 1).Delete
+                    tr = tr - 1
+                Else
+                    Exit Do
                 End If
-            Else
-                ' 最終行が計なら1行足して終端を整える
-                ws.rows(nextRow).Insert Shift:=xlShiftDown
-                lastRow = lastRow + 1
-            End If
-
-            ' 余分な空白を削除（計の直後は必ず空白1行だけ残す）
-            Dim delStart As Long: delStart = r + 2
-            Do While delStart <= lastRow And WorksheetFunction.CountA(ws.Range("A" & delStart & ":H" & delStart)) = 0
-                ws.rows(delStart).Delete
-                lastRow = lastRow - 1
             Loop
+            ' 空白 1 行を必ず挿入（計行の直前）
+            ws.rows(tr).Insert
+            tr = tr + 1 ' 計行が 1 行下にずれる
 
-            r = r + 2 ' 計 + 空白1行 を飛ばす
-        Else
-            r = r + 1
+            ' --- 下：空白を 1 行にそろえる ---
+            ' いったん直後の空白を全削除
+            Do While AI_IsRowBlank(ws, tr + 1, "B", "G")
+                ws.rows(tr + 1).Delete
+            Loop
+            ' 空白 1 行を必ず挿入（計行の直後）
+            ws.rows(tr + 1).Insert
+
         End If
-    Loop
-
-    Exit Sub
-EH:
-    ' 運用優先で無視
+    Next r
 End Sub
+
+
 
 Public Sub AI_DeleteDateBlocksBeforeG1(ByVal ws As Worksheet, _
                                       Optional ByVal firstDataRow As Long = 5, _
