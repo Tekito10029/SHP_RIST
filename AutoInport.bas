@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_2.0  V1.8～1.9までの実装とバグ修正
+'V_2.1 製造票のラベル付けに応じて出力行分割
 Option Explicit
 
 Private gProgTotal As Long
@@ -242,7 +242,33 @@ Public Sub Run_製造票_出荷予定表()
 
         vCode = Right$(manuNo, 3) & mmddS
 
-        recs.Add Array(fpath, CDate(vDue), CStr(vAMPM), CStr(vCompany), CStr(vQty), CStr(vCode), vWeight)
+        '--- タグ（A/B 等）で数量を分割して出力行を分ける（括弧ラベル：Module2 の BRACE_TAG） ---
+        Dim rowTag As Object
+        Set rowTag = AI_BuildRowTagMap(wsSrc, wsSrc.Range(addrQty))
+
+        If Not rowTag Is Nothing And rowTag.Count > 0 Then
+            Dim usedTag As Object: Set usedTag = CreateObject("Scripting.Dictionary")
+            usedTag.CompareMode = 1 'TextCompare
+
+            Dim rRR As Long
+            For rRR = wsSrc.Range(addrQty).row To wsSrc.Range(addrQty).row + wsSrc.Range(addrQty).rows.Count - 1
+                Dim tg As String: tg = ""
+                If rowTag.Exists(CStr(rRR)) Then tg = CStr(rowTag(CStr(rRR)))
+                usedTag(tg) = True ' tg=""（未タグ）も含める
+            Next rRR
+
+            Dim k As Variant
+            For Each k In usedTag.keys
+                Dim q2 As String
+                q2 = BuildPlusJoinLimited_FilterByTag(wsSrc.Range(addrQty), 7, rowTag, CStr(k))
+                If Len(Trim$(q2)) > 0 Then
+                    recs.Add Array(fpath, CDate(vDue), CStr(vAMPM), CStr(vCompany), CStr(q2), CStr(vCode), vWeight, CStr(k))
+                End If
+            Next k
+        Else
+            recs.Add Array(fpath, CDate(vDue), CStr(vAMPM), CStr(vCompany), CStr(vQty), CStr(vCode), vWeight, "")
+        End If
+
 
         wbSrc.Close SaveChanges:=False
         Set wbSrc = Nothing
@@ -479,14 +505,14 @@ Private Function LoadPathsFromCsv_Col4_ByExcel(ByVal csvPath As String, ByVal ha
     If openedHere Then wb.Close SaveChanges:=False
     
     ' 2D→1Dへ（1セル時はValue2が配列にならないので分岐）
-    Dim out() As Variant
+    Dim OUT() As Variant
     Dim n As Long, i As Long
     
     If IsArray(arr2d) Then
         n = UBound(arr2d, 1)
-        ReDim out(1 To n)
+        ReDim OUT(1 To n)
         For i = 1 To n
-            out(i) = NormalizePathForWindows(CStr(arr2d(i, 1)))
+            OUT(i) = NormalizePathForWindows(CStr(arr2d(i, 1)))
         Next i
     Else
         Dim one As String: one = NormalizePathForWindows(CStr(arr2d))
@@ -494,11 +520,11 @@ Private Function LoadPathsFromCsv_Col4_ByExcel(ByVal csvPath As String, ByVal ha
             LoadPathsFromCsv_Col4_ByExcel = Array()
             Exit Function
         End If
-        ReDim out(1 To 1)
-        out(1) = one
+        ReDim OUT(1 To 1)
+        OUT(1) = one
     End If
     
-    LoadPathsFromCsv_Col4_ByExcel = out
+    LoadPathsFromCsv_Col4_ByExcel = OUT
 End Function
 
 Private Function GetWorkbookIfOpen(ByVal fullPath As String) As Workbook
@@ -599,12 +625,12 @@ Private Function GetDateRightOfLabel(ByVal ws As Worksheet, ByVal patterns As Va
 End Function
 
 Private Function GetDigits(ByVal s As String) As String
-    Dim i As Long, ch As String, out As String
+    Dim i As Long, ch As String, OUT As String
     For i = 1 To Len(s)
         ch = mid$(s, i, 1)
-        If ch Like "#" Then out = out & ch
+        If ch Like "#" Then OUT = OUT & ch
     Next i
-    GetDigits = out
+    GetDigits = OUT
 End Function
 
 '--- Dateへ強制変換（Excelシリアル/文字列対応）
@@ -906,22 +932,23 @@ Private Function BuildPlusJoinLimited_WithMarks(ByVal rng As Range, ByVal maxIte
         marked(nMark) = FormatPrefRun(curPref, runQty, runN)
     End If
 
-    Dim out As String
-    out = ""
-    If nNorm > 0 Then out = Join(normal, "+")
+    Dim OUT As String
+    OUT = ""
+    If nNorm > 0 Then OUT = Join(normal, "+")
     If nMark > 0 Then
-        If out <> "" Then
-            out = out & "+" & Join(marked, "+")
+        If OUT <> "" Then
+            OUT = OUT & "+" & Join(marked, "+")
         Else
-            out = Join(marked, "+")
+            OUT = Join(marked, "+")
         End If
     End If
 
-    BuildPlusJoinLimited_WithMarks = out
+    BuildPlusJoinLimited_WithMarks = OUT
 End Function
 
 Private Sub LoadPrefixRules(ByRef kws() As String, ByRef prefs() As String)
     ' 設定シート D列=キーワード / E列=プレフィックス
+    ' 無い場合は空。最低限の既定例として「シボウ→S」を入れる。
     Dim wb As Workbook: Set wb = ThisWorkbook
     Dim ws As Worksheet
 
@@ -949,7 +976,10 @@ Private Sub LoadPrefixRules(ByRef kws() As String, ByRef prefs() As String)
     End If
 
     If n = 0 Then
-
+        ReDim kws(1 To 1)
+        ReDim prefs(1 To 1)
+        kws(1) = "シボウ"
+        prefs(1) = "S"
     End If
 End Sub
 
@@ -980,7 +1010,7 @@ Private Function NormalizeMMDD_Slash(ByVal v As Variant) As String
     Dim d As Variant
     d = CoerceToDate(v)
     If IsDate(d) Then
-        NormalizeMMDD_Slash = Format$(CDate(d), "m") & "/" & Format$(CDate(d), "d")
+        NormalizeMMDD_Slash = Format$(CDate(d), "mm") & "/" & Format$(CDate(d), "dd")
         Exit Function
     End If
 
@@ -1256,7 +1286,7 @@ Public Sub IntegrateRecords_KeepExisting( _
     Progress_PhaseSet 0, n, "書き込み準備中…（整列）"
 
     Dim arr() As Variant
-    ReDim arr(1 To n, 1 To 9) ' 1:path 2:dueDate 3:ampm 4:company 5:qty 6:code 7:weight 8:companyKey 9:ampmRank
+    ReDim arr(1 To n, 1 To 10) ' 1:path 2:dueDate 3:ampm 4:company 5:qty 6:code 7:weight 8:companyKey 9:ampmRank 10:tagSuffix
 
     Dim i As Long
     For i = 1 To n
@@ -1272,6 +1302,8 @@ Public Sub IntegrateRecords_KeepExisting( _
         arr(i, 7) = v(6)
         arr(i, 8) = IR_CompanyKey(CStr(v(3)))
         arr(i, 9) = IR_AMPMRank(CStr(v(2)))
+    
+        arr(i, 10) = CStr(v(7))
     Next i
 
     IR_QSortRec arr, 1, n
@@ -1296,7 +1328,7 @@ Public Sub IntegrateRecords_KeepExisting( _
         d = DateValue(CDate(arr(i, 2)))
 
         IR_InsertOne ws, dataStartRow, d, baseDate, _
-                     CStr(arr(i, 3)), CStr(arr(i, 4)), CStr(arr(i, 5)), CStr(arr(i, 6)), arr(i, 7)
+                     CStr(arr(i, 3)), CStr(arr(i, 4)), CStr(arr(i, 5)), CStr(arr(i, 6)), arr(i, 7), CStr(arr(i, 10))
 
         ' 触った日付ブロック（m/d）を記録（整頓の対象）
         touched(Format$(d, "m/d")) = True
@@ -1329,7 +1361,7 @@ Public Sub IntegrateRecords_KeepExisting( _
 
     On Error GoTo TIDY_EH
 
-    Progress_MarqueeBegin "整頓処理中...", "整頓中..."
+    Progress_MarqueeBegin "整頓", "整頓中..."
     'Application.ScreenUpdating = True
     DoEvents
 
@@ -1373,6 +1405,50 @@ Private Function IR_FindRowByCodeInRange(ByVal ws As Worksheet, ByVal r1 As Long
     Next r
 End Function
 
+' vCode に加えて、E列末尾の "-タグ" も一致させて更新行を特定する
+Private Function IR_FindRowByCodeAndTagInRange(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long, ByVal vCode As String, ByVal tagSuffix As String) As Long
+    Dim r As Long
+    vCode = Trim$(vCode)
+    tagSuffix = Trim$(tagSuffix)
+    If Len(vCode) = 0 Then Exit Function
+    If r2 < r1 Then Exit Function
+
+    For r = r1 To r2
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = vCode Then
+            If Len(tagSuffix) = 0 Then
+                ' 未タグの場合：そのまま最初の一致を採用
+                IR_FindRowByCodeAndTagInRange = r
+                Exit Function
+            Else
+                Dim eText As String: eText = Trim$(CStr(ws.Cells(r, "E").Value2))
+                If IR_EndsWithTagSuffix(eText, tagSuffix) Then
+                    IR_FindRowByCodeAndTagInRange = r
+                    Exit Function
+                End If
+            End If
+        End If
+    Next r
+End Function
+
+Private Function IR_EndsWithTagSuffix(ByVal eText As String, ByVal tagSuffix As String) As Boolean
+    eText = Trim$(eText)
+    tagSuffix = Trim$(tagSuffix)
+    If Len(tagSuffix) = 0 Then Exit Function
+    IR_EndsWithTagSuffix = (Right$(eText, Len(tagSuffix) + 1) = "-" & tagSuffix)
+End Function
+
+Private Function IR_GetTagSuffixFromE(ByVal eText As String) As String
+    ' E列末尾の "-A" "-B" のようなサフィックスを抽出（無ければ空）
+    Dim s As String: s = Trim$(CStr(eText))
+    If Len(s) < 2 Then Exit Function
+    If mid$(s, Len(s) - 1, 1) <> "-" Then Exit Function
+    Dim t As String: t = UCase$(Right$(s, 1))
+    If t Like "[A-Z]" Then IR_GetTagSuffixFromE = t
+End Function
+
+
+
+
 
 '========================================================
 ' 重複除外（同日 + G列先頭3桁）
@@ -1386,24 +1462,27 @@ Private Function IR_Top3FromG(ByVal v As Variant) As String
     re.Global = False
     re.IgnoreCase = True
     re.pattern = "^\s*(\d{3})"
-    If re.test(s) Then
+    If re.Test(s) Then
         IR_Top3FromG = re.Execute(s)(0).SubMatches(0)
     End If
 End Function
 
-Private Function IR_ExistsSameDateTop3(ByVal ws As Worksheet, ByVal startRow As Long, ByVal endRow As Long, ByVal md As String, ByVal vCode As String) As Boolean
+Private Function IR_ExistsSameDateTop3(ByVal ws As Worksheet, ByVal startRow As Long, ByVal endRow As Long, ByVal md As String, ByVal vCode As String, ByVal tagSuffix As String) As Boolean
     Dim key3 As String: key3 = IR_Top3FromG(vCode)
-    If key3 = "" Then Exit Function
+    If Len(key3) = 0 Then Exit Function
     If endRow < startRow Then Exit Function
 
+    Dim wantTag As String: wantTag = UCase$(Trim$(tagSuffix))
     Dim r As Long
+    Dim curMd As String, eTag As String
+
     For r = startRow To endRow
-        ' 空行/計行は除外
-        If IR_IsRowBlank(ws, r) = False Then
-            If Trim$(CStr(ws.Cells(r, "G").Value2)) <> "計" Then
-                ' 同日判定（Bは文字列で md が入っている想定）
-                If Trim$(CStr(ws.Cells(r, "B").Value2)) = md Then
-                    If IR_Top3FromG(ws.Cells(r, "G").Value2) = key3 Then
+        curMd = IR_NormalizeMD(ws.Cells(r, "B").Value2)
+        If Len(curMd) > 0 Then
+            If curMd = md Then
+                If IR_Top3FromG(ws.Cells(r, "G").Value2) = key3 Then
+                    eTag = IR_GetTagSuffixFromE(ws.Cells(r, "E").Value2)
+                    If UCase$(eTag) = wantTag Then
                         IR_ExistsSameDateTop3 = True
                         Exit Function
                     End If
@@ -1414,7 +1493,7 @@ Private Function IR_ExistsSameDateTop3(ByVal ws As Worksheet, ByVal startRow As 
 End Function
 
 Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVal dueDate As Date, ByVal baseDate As Date, _
-                         ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant)
+                         ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant, Optional ByVal tagSuffix As String = "")
 
     Dim md As String
     md = Format$(dueDate, "m/d")
@@ -1439,21 +1518,21 @@ Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVa
 
     ' ★重複除外：同日(B=md) かつ G列先頭3桁が一致する行が既にある場合は追加しない
     If totalRow > 0 Then
-        If IR_ExistsSameDateTop3(ws, startRow, totalRow - 1, md, vCode) Then Exit Sub
+        If IR_ExistsSameDateTop3(ws, startRow, totalRow - 1, md, vCode, tagSuffix) Then Exit Sub
     End If
 
     ' ★同じ vCode（G列）が既にあるなら「挿入」ではなく「更新」
     Dim hitRow As Long
-    hitRow = IR_FindRowByCodeInRange(ws, startRow, totalRow - 1, vCode)
+    hitRow = IR_FindRowByCodeAndTagInRange(ws, startRow, totalRow - 1, vCode, tagSuffix)
     If hitRow > 0 Then
-        IR_WriteDataRow ws, hitRow, md, dueDate, ampm, company, qty, vCode, weight
+        IR_WriteDataRow ws, hitRow, md, dueDate, ampm, company, qty, vCode, weight, tagSuffix
         If totalRow > 0 Then IR_UpdateTotal ws, startRow, totalRow
         Exit Sub
     End If
 
     ' ★新規ブロックの先頭が「日付だけの行」なら、その行をそのままデータ行として使う
     If IR_IsDatePlaceholderRow(ws, startRow, md) Then
-        IR_WriteDataRow ws, startRow, md, dueDate, ampm, company, qty, vCode, weight
+        IR_WriteDataRow ws, startRow, md, dueDate, ampm, company, qty, vCode, weight, tagSuffix
         ' 計を更新（SUM範囲を正しくするため）
         If totalRow > 0 Then IR_UpdateTotal ws, startRow, totalRow
         Exit Sub
@@ -1492,7 +1571,7 @@ Private Sub IR_InsertOne(ByVal ws As Worksheet, ByVal dataStartRow As Long, ByVa
     ' 行を挿入して書き込み（既存は消さない）
     ws.rows(insertAt).Insert Shift:=xlShiftDown
 
-    IR_WriteDataRow ws, insertAt, md, dueDate, ampm, company, qty, vCode, weight
+    IR_WriteDataRow ws, insertAt, md, dueDate, ampm, company, qty, vCode, weight, tagSuffix
 
     ' 計行を更新（位置がズレるので取り直す）
     startRow = IR_FindBlockStart(ws, dataStartRow, md)
@@ -1504,7 +1583,7 @@ End Sub
 ' 書き込み
 '========================================================
 Private Sub IR_WriteDataRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As String, ByVal dueDate As Date, _
-                            ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant)
+                            ByVal ampm As String, ByVal company As String, ByVal qty As String, ByVal vCode As String, ByVal weight As Variant, Optional ByVal tagSuffix As String = "")
     If Len(Trim$(CStr(ws.Cells(r, "A").Value2))) = 0 Then ws.Cells(r, "A").Value = "☆"
 
     ' ★B列を文字列として固定
@@ -1519,11 +1598,19 @@ Private Sub IR_WriteDataRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As 
     Dim ali As String
     ali = IR_ToCompanyAlias(company)
 
-    ws.Cells(r, "E").Value2 = ali & "  " & IR_DayOnlyFromB(ws.Cells(r, "B").text)
+    Dim dayPart As String: dayPart = IR_DayOnlyFromB(ws.Cells(r, "B").text)
+
+    If Len(Trim$(tagSuffix)) > 0 Then
+        ws.Cells(r, "E").Value2 = ali & "  " & dayPart & "-" & Trim$(tagSuffix)
+    Else
+        ws.Cells(r, "E").Value2 = ali & "  " & dayPart
+    End If
+
     ws.Cells(r, "F").Value = qty
     ws.Cells(r, "G").Value = vCode
     ws.Cells(r, "H").Value = weight
 End Sub
+
 
 Private Sub IR_UpdateTotal(ByVal ws As Worksheet, ByVal startRow As Long, ByVal totalRow As Long)
     ws.Cells(totalRow, "G").Value = "計"
@@ -1668,8 +1755,8 @@ Private Function IR_CompanyKey(ByVal s As String) As String
     Dim t As String: t = CStr(s)
 
     ' 半角/全角英数字を削除
-    Dim i As Long, ch As String, code As Long, out As String
-    out = ""
+    Dim i As Long, ch As String, code As Long, OUT As String
+    OUT = ""
     For i = 1 To Len(t)
         ch = mid$(t, i, 1)
         code = AscW(ch)
@@ -1686,11 +1773,11 @@ Private Function IR_CompanyKey(ByVal s As String) As String
         ElseIf ch = " " Or ch = "　" Or ch = "(" Or ch = ")" Or ch = "（" Or ch = "）" Then
             ' skip
         Else
-            out = out & ch
+            OUT = OUT & ch
         End If
     Next i
 
-    IR_CompanyKey = Trim$(out)
+    IR_CompanyKey = Trim$(OUT)
 End Function
 
 Private Function IR_FindLastSameCompany(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long, ByVal keyNew As String) As Long
@@ -1868,7 +1955,7 @@ End Function
 Private Sub IR_SwapRow(ByRef a() As Variant, ByVal i As Long, ByVal j As Long)
     If i = j Then Exit Sub
     Dim c As Long
-    For c = 1 To 9
+    For c = 1 To 10
         Dim t As Variant
         t = a(i, c)
         a(i, c) = a(j, c)
@@ -2214,8 +2301,8 @@ Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, 
     '========================
     Progress_MarqueeTick "整頓中（書き戻し）… " & md, 0.03
 
-    Dim out() As Variant
-    ReDim out(1 To needRows, 1 To 8) ' A:H
+    Dim OUT() As Variant
+    ReDim OUT(1 To needRows, 1 To 8) ' A:H
 
     Dim outR As Long
     outR = 1
@@ -2230,20 +2317,20 @@ Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, 
             End If
         End If
 
-        out(outR, 1) = tmp(i, 1) 'A
-        out(outR, 2) = tmp(i, 2) 'B
-        out(outR, 3) = tmp(i, 3) 'C
-        out(outR, 4) = tmp(i, 4) 'D
-        out(outR, 5) = tmp(i, 5) 'E
-        out(outR, 6) = tmp(i, 6) 'F
-        out(outR, 7) = tmp(i, 7) 'G
-        out(outR, 8) = tmp(i, 8) 'H
+        OUT(outR, 1) = tmp(i, 1) 'A
+        OUT(outR, 2) = tmp(i, 2) 'B
+        OUT(outR, 3) = tmp(i, 3) 'C
+        OUT(outR, 4) = tmp(i, 4) 'D
+        OUT(outR, 5) = tmp(i, 5) 'E
+        OUT(outR, 6) = tmp(i, 6) 'F
+        OUT(outR, 7) = tmp(i, 7) 'G
+        OUT(outR, 8) = tmp(i, 8) 'H
 
         outR = outR + 1
     Next i
 
     ' 一括書き込み（A:H）
-    ws.Range(ws.Cells(startRow, "A"), ws.Cells(startRow + needRows - 1, "H")).Value2 = out
+    ws.Range(ws.Cells(startRow, "A"), ws.Cells(startRow + needRows - 1, "H")).Value2 = OUT
 
     '========================
     ' 6) 計行再検索→SUM更新・空行確保
@@ -2783,7 +2870,7 @@ Private Function AI_TryParseMonthDay(ByVal v As Variant, ByVal threshold As Date
     re.Global = False
     re.IgnoreCase = True
     re.pattern = "([0-1]?\d)\s*[/／\^]\s*([0-3]?\d)"
-    If Not re.test(s) Then GoTo FAIL
+    If Not re.Test(s) Then GoTo FAIL
 
     Dim m As Object: Set m = re.Execute(s)(0)
     Dim mm As Long: mm = CLng(m.SubMatches(0))
@@ -2818,4 +2905,197 @@ Private Function AI_IsRowBlank(ByVal ws As Worksheet, ByVal r As Long, ByVal dat
         End If
     Next
     AI_IsRowBlank = True
+End Function
+
+
+'========================================================
+' タグ（A/B 等）抽出：括弧ラベル（Module2 の BRACE_TAG）から行→タグを作る
+'========================================================
+Private Function AI_BuildRowTagMap(ByVal ws As Worksheet, ByVal qtyRange As Range) As Object
+    On Error GoTo EH
+    Dim dict As Object
+    Set dict = CreateObject("Scripting.Dictionary")
+    dict.CompareMode = 1 'TextCompare
+
+    If ws Is Nothing Then GoTo OUT
+    If qtyRange Is Nothing Then GoTo OUT
+
+    Dim r1 As Long, r2 As Long
+    r1 = qtyRange.row
+    r2 = qtyRange.row + qtyRange.rows.Count - 1
+
+    Dim shp As Shape
+    For Each shp In ws.Shapes
+        Dim lab As String
+        lab = vbNullString
+
+        If (shp.AlternativeText = "BRACE_TAG") Or (shp.Name Like "BraceGroup_*") Then
+            If shp.Name Like "BraceGroup_*" Then
+                lab = AI_ParseBraceGroupName(shp.Name)
+            Else
+                lab = AI_GetShapeLabelText(shp)
+            End If
+            lab = Trim$(lab)
+
+            If Len(lab) > 0 Then
+                Dim topY As Single, botY As Single
+                topY = shp.Top
+                botY = shp.Top + shp.Height
+
+                Dim r As Long
+                For r = r1 To r2
+                    Dim midY As Single
+                    midY = ws.rows(r).Top + ws.rows(r).Height / 2
+                    If (midY >= topY) And (midY <= botY) Then
+                        dict(CStr(r)) = lab
+                    End If
+                Next r
+            End If
+        End If
+    Next shp
+
+OUT:
+    Set AI_BuildRowTagMap = dict
+    Exit Function
+EH:
+    ' 失敗時は空で返す（タグ無し扱い）
+    Set AI_BuildRowTagMap = CreateObject("Scripting.Dictionary")
+End Function
+
+Private Function AI_GetShapeLabelText(ByVal shp As Shape) As String
+    On Error Resume Next
+
+    ' グループなら中からテキストを探す
+    If shp.Type = msoGroup Then
+        Dim i As Long
+        For i = 1 To shp.GroupItems.Count
+            Dim si As Shape
+            Set si = shp.GroupItems(i)
+            If si.HasTextFrame Then
+                If si.TextFrame.hasText Then
+                    AI_GetShapeLabelText = si.TextFrame.Characters.text
+                    Exit Function
+                End If
+            End If
+        Next i
+    End If
+
+    ' 単体シェイプ
+    If shp.HasTextFrame Then
+        If shp.TextFrame.hasText Then
+            AI_GetShapeLabelText = shp.TextFrame.Characters.text
+            Exit Function
+        End If
+    End If
+End Function
+
+'========================================================
+' Parse brace group shape name: BraceGroup_A_1 -> A
+'========================================================
+Private Function AI_ParseBraceGroupName(ByVal nm As String) As String
+    On Error Resume Next
+    Dim s As String
+    s = CStr(nm)
+
+    If LCase$(Left$(s, Len("BraceGroup_"))) <> LCase$("BraceGroup_") Then Exit Function
+    s = mid$(s, Len("BraceGroup_") + 1)
+
+    Dim p As Long
+    p = InStr(1, s, "_", vbTextCompare)
+    If p > 0 Then s = Left$(s, p - 1)
+    s = Trim$(s)
+
+    If Len(s) > 0 Then
+        AI_ParseBraceGroupName = Left$(s, 1)
+    End If
+End Function
+
+Private Function BuildPlusJoinLimited_FilterByTag(ByVal rng As Range, ByVal maxItems As Long, ByVal rowTag As Object, ByVal wantTag As String) As String
+    On Error GoTo EH
+    If rng Is Nothing Then Exit Function
+
+    Dim u As Range, c As Range, r As Long, tg As String
+    For Each c In rng.Cells
+        r = c.row
+        tg = ""
+        If Not rowTag Is Nothing Then
+            If rowTag.Exists(CStr(r)) Then tg = CStr(rowTag(CStr(r)))
+        End If
+
+        If tg = wantTag Then
+            If u Is Nothing Then
+                Set u = c
+            Else
+                Set u = Union(u, c)
+            End If
+        End If
+    Next c
+
+    If u Is Nothing Then
+        BuildPlusJoinLimited_FilterByTag = ""
+    Else
+        BuildPlusJoinLimited_FilterByTag = BuildPlusJoinLimited_WithMarks(u, maxItems)
+    End If
+    Exit Function
+EH:
+    BuildPlusJoinLimited_FilterByTag = ""
+End Function
+
+
+'===========================
+' 日付の正規化（m/d）
+'  - セルが日付シリアルでも文字列でもOK
+'  - "3/4（水）" のような曜日付き、全角スラッシュ、余計な空白も許容
+'  - 取れない場合は "" を返す
+'===========================
+Private Function IR_NormalizeMD(ByVal v As Variant) As String
+    On Error GoTo EH
+
+    Dim s As String
+    Dim dt As Date
+    Dim mm As Long, dd As Long
+
+    If IsDate(v) Then
+        dt = CDate(v)
+        IR_NormalizeMD = CStr(Month(dt)) & "/" & CStr(Day(dt))
+        Exit Function
+    End If
+
+    s = Trim$(CStr(v))
+    If Len(s) = 0 Then
+        IR_NormalizeMD = ""
+        Exit Function
+    End If
+
+    ' 全角→半角（スラッシュ等）
+    s = Replace(s, "／", "/")
+    s = Replace(s, "　", " ")
+    s = Replace(s, vbTab, " ")
+    s = Replace(s, vbCr, "")
+    s = Replace(s, vbLf, "")
+
+    ' 例: "3/4（水）" "03/04" "3/4 " "3/4(火)"
+    ' 数字/数字 を最初に見つけたものを採用
+    Dim re As Object, m As Object
+    Set re = CreateObject("VBScript.RegExp")
+    re.Global = False
+    re.IgnoreCase = True
+    re.pattern = "(\d{1,2})\s*/\s*(\d{1,2})"
+
+    If re.Test(s) Then
+        Set m = re.Execute(s)(0)
+        mm = CLng(m.SubMatches(0))
+        dd = CLng(m.SubMatches(1))
+        If mm >= 1 And mm <= 12 And dd >= 1 And dd <= 31 Then
+            IR_NormalizeMD = CStr(mm) & "/" & CStr(dd)
+        Else
+            IR_NormalizeMD = ""
+        End If
+    Else
+        IR_NormalizeMD = ""
+    End If
+    Exit Function
+
+EH:
+    IR_NormalizeMD = ""
 End Function
