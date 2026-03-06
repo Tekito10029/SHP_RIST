@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_2.1.1 1.9～2.1間で発生していたバグの修正。
+'V_2.1.2 1.9～2.1.1間で発生していたバグの修正。
 Option Explicit
 
 Private gProgTotal As Long
@@ -2618,9 +2618,8 @@ Public Sub IR_ShowWeekdayOnlyOnBlockTop(ByVal ws As Worksheet, ByVal dataStartRo
     lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
     If lastRow < dataStartRow Then Exit Sub
 
-    Dim prevDate As Date
-    Dim hasPrev As Boolean
-    hasPrev = False
+    Dim prevKey As String
+    prevKey = ""
 
     Dim r As Long
     For r = dataStartRow To lastRow
@@ -2628,31 +2627,28 @@ Public Sub IR_ShowWeekdayOnlyOnBlockTop(ByVal ws As Worksheet, ByVal dataStartRo
         Dim g As String
         g = Trim$(CStr(ws.Cells(r, "G").Value2))
 
-        ' 「計」行はブロックの終わり扱い（次は新ブロック）
+        ' 「計」行はブロック終端
         If g = "計" Then
             ws.Cells(r, "C").Value = ""
-            hasPrev = False
+            prevKey = ""
             GoTo NEXT_R
         End If
 
-        Dim b As Variant
-        b = ws.Cells(r, "B").Value2
+        Dim mdKey As String
+        mdKey = IR_NormalizeMD(ws.Cells(r, "B").text)
+        If Len(mdKey) = 0 Then mdKey = IR_NormalizeMD(ws.Cells(r, "B").Value2)
 
-        If IsDate(b) Then
+        If Len(mdKey) > 0 Then
             Dim d As Date
-            d = DateValue(CDate(b))
+            d = IR_MDToDate(mdKey, Date)
 
-            If (Not hasPrev) Or (d <> prevDate) Then
-                ' ブロック先頭：曜日を表示
+            If prevKey <> mdKey Then
                 ws.Cells(r, "C").Value = "(" & Format$(d, "aaa") & ")"
-                prevDate = d
-                hasPrev = True
+                prevKey = mdKey
             Else
-                ' ブロック内の2行目以降：曜日は空欄
                 ws.Cells(r, "C").Value = ""
             End If
         Else
-            ' 日付が無い行（空行や見出し等）は曜日を消す
             ws.Cells(r, "C").Value = ""
         End If
 
