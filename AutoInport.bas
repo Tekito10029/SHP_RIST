@@ -1409,22 +1409,18 @@ End Function
 Private Function IR_FindRowByCodeAndTagInRange(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long, ByVal vCode As String, ByVal tagSuffix As String) As Long
     Dim r As Long
     vCode = Trim$(vCode)
-    tagSuffix = Trim$(tagSuffix)
+    tagSuffix = UCase$(Trim$(tagSuffix))
     If Len(vCode) = 0 Then Exit Function
     If r2 < r1 Then Exit Function
 
     For r = r1 To r2
         If Trim$(CStr(ws.Cells(r, "G").Value2)) = vCode Then
-            If Len(tagSuffix) = 0 Then
-                ' 未タグの場合：そのまま最初の一致を採用
+            Dim eTag As String
+            eTag = UCase$(Trim$(IR_GetTagSuffixFromE(ws.Cells(r, "E").Value2)))
+
+            If eTag = tagSuffix Then
                 IR_FindRowByCodeAndTagInRange = r
                 Exit Function
-            Else
-                Dim eText As String: eText = Trim$(CStr(ws.Cells(r, "E").Value2))
-                If IR_EndsWithTagSuffix(eText, tagSuffix) Then
-                    IR_FindRowByCodeAndTagInRange = r
-                    Exit Function
-                End If
             End If
         End If
     Next r
@@ -1468,27 +1464,36 @@ Private Function IR_Top3FromG(ByVal v As Variant) As String
 End Function
 
 Private Function IR_ExistsSameDateTop3(ByVal ws As Worksheet, ByVal startRow As Long, ByVal endRow As Long, ByVal md As String, ByVal vCode As String, ByVal tagSuffix As String) As Boolean
+    ' 現行仕様:
+    '   同日(B列 m/d) かつ G列先頭3桁一致 かつ タグ一致（-A/-B/-C または未タグ）
+    ' をシート全体から探し、見つかれば追加しない
     Dim key3 As String: key3 = IR_Top3FromG(vCode)
     If Len(key3) = 0 Then Exit Function
-    If endRow < startRow Then Exit Function
 
     Dim wantTag As String: wantTag = UCase$(Trim$(tagSuffix))
-    Dim r As Long
-    Dim curMd As String, eTag As String
 
-    For r = startRow To endRow
-        curMd = IR_NormalizeMD(ws.Cells(r, "B").Value2)
-        If Len(curMd) > 0 Then
-            If curMd = md Then
-                If IR_Top3FromG(ws.Cells(r, "G").Value2) = key3 Then
-                    eTag = IR_GetTagSuffixFromE(ws.Cells(r, "E").Value2)
-                    If UCase$(eTag) = wantTag Then
-                        IR_ExistsSameDateTop3 = True
-                        Exit Function
-                    End If
-                End If
-            End If
+    Dim lastRow As Long
+    lastRow = ws.Cells(ws.rows.Count, "B").End(xlUp).row
+    If lastRow < startRow Then Exit Function
+
+    Dim r As Long, curMd As String, eTag As String, g3 As String
+    For r = startRow To lastRow
+        If Trim$(CStr(ws.Cells(r, "G").Value2)) = "計" Then GoTo NEXT_R
+        If IR_IsRowBlank(ws, r) Then GoTo NEXT_R
+
+        curMd = IR_NormalizeMD(CStr(ws.Cells(r, "B").text))
+        If Len(curMd) = 0 Then curMd = IR_NormalizeMD(CStr(ws.Cells(r, "B").Value2))
+        If curMd <> md Then GoTo NEXT_R
+
+        g3 = IR_Top3FromG(ws.Cells(r, "G").text)
+        If g3 <> key3 Then GoTo NEXT_R
+
+        eTag = UCase$(Trim$(IR_GetTagSuffixFromE(ws.Cells(r, "E").Value2)))
+        If eTag = wantTag Then
+            IR_ExistsSameDateTop3 = True
+            Exit Function
         End If
+NEXT_R:
     Next r
 End Function
 
@@ -2413,9 +2418,11 @@ End Function
 
 Private Sub IR_SwapData(ByRef a() As Variant, ByVal i As Long, ByVal j As Long)
     If i = j Then Exit Sub
+
     Dim c As Long
-    For c = 1 To 10
-        Dim t As Variant
+    Dim t As Variant
+
+    For c = 1 To 13
         t = a(i, c)
         a(i, c) = a(j, c)
         a(j, c) = t
