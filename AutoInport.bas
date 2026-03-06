@@ -1,5 +1,5 @@
 Attribute VB_Name = "AutoInport"
-'V_2.1 製造票のラベル付けに応じて出力行分割
+'V_2.1.1 1.9～2.1間で発生していたバグの修正。
 Option Explicit
 
 Private gProgTotal As Long
@@ -311,6 +311,9 @@ CONT:
         Progress_PhaseSet 1, 1, "罫線適用完了"
 
     End If
+
+    '--- 最終確認：G1より前の日付ブロック削除 ---
+    Call AI_DeleteDateBlocksBeforeG1(wsOut, outStartRow, "B", "G1")
 
     '==== 10) 終了 ====
     Progress_Close
@@ -2794,58 +2797,98 @@ Private Sub AI_EnsureSingleBlankAfterTotals(ByVal ws As Worksheet, ByVal dataSta
     Next r
 End Sub
 
-
-
 Public Sub AI_DeleteDateBlocksBeforeG1(ByVal ws As Worksheet, _
-                                      Optional ByVal firstDataRow As Long = 5, _
-                                      Optional ByVal dateCol As String = "B", _
-                                      Optional ByVal g1Cell As String = "G1", _
-                                      Optional ByVal totalMarkCol As String = "G")
+                                       ByVal firstDataRow As Long, _
+                                       ByVal dateCol As String, _
+                                       ByVal g1Addr As String)
 
     On Error GoTo EH
 
+    If ws Is Nothing Then Exit Sub
+
     Dim threshold As Date
-    If IsDate(ws.Range(g1Cell).Value) Then
-        threshold = CDate(ws.Range(g1Cell).Value)
-    Else
+    If Not IsDate(ws.Range(g1Addr).Value) Then
+        MsgBox "G1 の日付が正しく取得できません。", vbExclamation
         Exit Sub
     End If
+    threshold = CDate(ws.Range(g1Addr).Value)
 
     Dim lastRow As Long
-    lastRow = ws.Cells(ws.rows.Count, dateCol).End(xlUp).row
+    lastRow = AI_LastUsedRowAH(ws)
     If lastRow < firstDataRow Then Exit Sub
 
+    ' --- B列で日付として読める行をブロック開始行として収集 ---
+    Dim starts() As Long
+    Dim dates() As Date
+    Dim n As Long
+    n = 0
+
     Dim r As Long
-    r = firstDataRow
-
-    Do While r <= lastRow
+    For r = firstDataRow To lastRow
         Dim d As Date
-        If AI_TryParseMonthDay(ws.Cells(r, dateCol).Value2, threshold, d) Then
-            Dim startRow As Long: startRow = r
-            Dim endRow As Long: endRow = AI_FindTotalRow(ws, startRow, lastRow, totalMarkCol)
-
-            ' 「計」行の後ろの空行も一緒に削除（見た目を詰める）
-            Dim rr As Long: rr = endRow + 1
-            Do While rr <= lastRow And AI_IsRowBlank(ws, rr, dateCol, totalMarkCol)
-                rr = rr + 1
-            Loop
-            Dim delEnd As Long: delEnd = rr - 1
-
-            If d < threshold Then
-                ws.rows(startRow & ":" & delEnd).Delete
-                lastRow = ws.Cells(ws.rows.Count, dateCol).End(xlUp).row
-                ' ここは行が詰まっているので r は進めない
-            Else
-                r = delEnd + 1
-            End If
-        Else
-            r = r + 1
+        If AI_TryParseCellDate(ws.Cells(r, dateCol).Value, threshold, d) Then
+            n = n + 1
+            ReDim Preserve starts(1 To n)
+            ReDim Preserve dates(1 To n)
+            starts(n) = r
+            dates(n) = d
         End If
-    Loop
+    Next r
+
+    If n = 0 Then Exit Sub
+
+    ' --- 下から削除 ---
+    Dim i As Long
+    For i = n To 1 Step -1
+
+        If CDate(dates(i)) < threshold Then
+
+            Dim sRow As Long, eRow As Long
+            sRow = starts(i)
+
+            If i < n Then
+                eRow = starts(i + 1) - 1
+            Else
+                eRow = lastRow
+            End If
+
+            ' 計行があるなら最低でもそこまでは削除
+            Dim totalRow As Long
+            totalRow = 0
+
+            Dim rr As Long
+            For rr = sRow To eRow
+                If Trim$(CStr(ws.Cells(rr, "G").Value2)) = "計" Then
+                    totalRow = rr
+                    Exit For
+                End If
+            Next rr
+
+            If totalRow > 0 Then
+                eRow = totalRow
+
+                ' 計行直後の空白行も一緒に削除
+                Do While eRow + 1 <= lastRow
+                    If AI_IsRowBlank(ws, eRow + 1, "A", "H") Then
+                        eRow = eRow + 1
+                    Else
+                        Exit Do
+                    End If
+                Loop
+            End If
+
+'            MsgBox "削除対象: " & sRow & "～" & eRow & vbCrLf & _
+'                   "ブロック日付=" & Format$(CDate(dates(i)), "yyyy/m/d") & vbCrLf & _
+'                   "しきい値=" & Format$(threshold, "yyyy/m/d")
+
+            ws.rows(sRow & ":" & eRow).Delete
+        End If
+    Next i
 
     Exit Sub
+
 EH:
-    ' 何もしない（運用優先）
+    MsgBox "AI_DeleteDateBlocksBeforeG1 エラー: " & Err.Number & vbCrLf & Err.Description, vbExclamation
 End Sub
 
 Private Function AI_FindTotalRow(ByVal ws As Worksheet, ByVal startRow As Long, ByVal lastRow As Long, ByVal totalMarkCol As String) As Long
@@ -3017,6 +3060,73 @@ Private Function AI_ParseBraceGroupName(ByVal nm As String) As String
     End If
 End Function
 
+Private Function AI_TryParseCellDate(ByVal v As Variant, ByVal threshold As Date, ByRef outDate As Date) As Boolean
+    On Error GoTo EH
+
+    ' 1) そのまま日付として読める場合
+    If IsDate(v) Then
+        outDate = DateValue(CDate(v))
+        AI_TryParseCellDate = True
+        Exit Function
+    End If
+
+    ' 2) 文字列から日付を抽出
+    Dim s As String
+    s = Trim$(CStr(v))
+    If Len(s) = 0 Then Exit Function
+
+    s = Replace(s, "／", "/")
+    s = Replace(s, "　", " ")
+    s = Replace(s, vbTab, " ")
+    s = Replace(s, vbCr, "")
+    s = Replace(s, vbLf, "")
+
+    Dim re As Object, m As Object
+    Set re = CreateObject("VBScript.RegExp")
+    re.Global = False
+    re.IgnoreCase = True
+
+    Dim yy As Long, mm As Long, dd As Long
+
+    ' yyyy/m/d を優先
+    re.pattern = "(\d{4})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})"
+    If re.Test(s) Then
+        Set m = re.Execute(s)(0)
+        yy = CLng(m.SubMatches(0))
+        mm = CLng(m.SubMatches(1))
+        dd = CLng(m.SubMatches(2))
+        outDate = DateSerial(yy, mm, dd)
+        AI_TryParseCellDate = True
+        Exit Function
+    End If
+
+    ' m/d（曜日付き文字列にも対応）
+    re.pattern = "(\d{1,2})\s*/\s*(\d{1,2})"
+    If re.Test(s) Then
+        Set m = re.Execute(s)(0)
+        mm = CLng(m.SubMatches(0))
+        dd = CLng(m.SubMatches(1))
+
+        yy = Year(threshold)
+        outDate = DateSerial(yy, mm, dd)
+
+        ' 年またぎ補正
+        If Month(threshold) <= 3 And mm >= 10 Then
+            outDate = DateSerial(yy - 1, mm, dd)
+        ElseIf Month(threshold) >= 10 And mm <= 3 Then
+            outDate = DateSerial(yy + 1, mm, dd)
+        End If
+
+        AI_TryParseCellDate = True
+        Exit Function
+    End If
+
+    Exit Function
+
+EH:
+    AI_TryParseCellDate = False
+End Function
+
 Private Function BuildPlusJoinLimited_FilterByTag(ByVal rng As Range, ByVal maxItems As Long, ByVal rowTag As Object, ByVal wantTag As String) As String
     On Error GoTo EH
     If rng Is Nothing Then Exit Function
@@ -3105,4 +3215,19 @@ Private Function IR_NormalizeMD(ByVal v As Variant) As String
 
 EH:
     IR_NormalizeMD = ""
+End Function
+
+
+Private Function AI_LastUsedRowAH(ByVal ws As Worksheet) As Long
+    Dim mx As Long
+    Dim c As Variant
+    Dim lr As Long
+
+    mx = 1
+    For Each c In Array("A", "B", "C", "D", "E", "F", "G", "H")
+        lr = ws.Cells(ws.rows.Count, CStr(c)).End(xlUp).row
+        If lr > mx Then mx = lr
+    Next c
+
+    AI_LastUsedRowAH = mx
 End Function
