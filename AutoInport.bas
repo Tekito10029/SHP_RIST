@@ -82,7 +82,9 @@ Public Sub Run_製造票_出荷予定表()
     prevDisplayAlerts = Application.DisplayAlerts
 
     On Error GoTo EH
-
+    
+    ClearA_IfNotRed_CurrentSheet
+    
     '==== 1) 略称辞書 ====
     Set gAliasDict = IR_LoadCompanyAliasMap("社名略称")
 
@@ -240,7 +242,11 @@ Public Sub Run_製造票_出荷予定表()
         Dim mmddS As String
         mmddS = NormalizeMMDD_Slash(inDate)
 
-        vCode = Right$(manuNo, 3) & mmddS
+        If Len(mmddS) > 0 Then
+            vCode = Right$(manuNo, 3) & "（" & mmddS & "入荷）"
+        Else
+            vCode = Right$(manuNo, 3)
+        End If
 
         '--- タグ（A/B 等）で数量を分割して出力行を分ける（括弧ラベル：Module2 の BRACE_TAG） ---
         Dim rowTag As Object
@@ -1013,7 +1019,7 @@ Private Function NormalizeMMDD_Slash(ByVal v As Variant) As String
     Dim d As Variant
     d = CoerceToDate(v)
     If IsDate(d) Then
-        NormalizeMMDD_Slash = Format$(CDate(d), "mm") & "/" & Format$(CDate(d), "dd")
+        NormalizeMMDD_Slash = Format$(CDate(d), "m") & "/" & Format$(CDate(d), "d")
         Exit Function
     End If
 
@@ -1445,10 +1451,6 @@ Private Function IR_GetTagSuffixFromE(ByVal eText As String) As String
     If t Like "[A-Z]" Then IR_GetTagSuffixFromE = t
 End Function
 
-
-
-
-
 '========================================================
 ' 重複除外（同日 + G列先頭3桁）
 '========================================================
@@ -1618,7 +1620,6 @@ Private Sub IR_WriteDataRow(ByVal ws As Worksheet, ByVal r As Long, ByVal md As 
     ws.Cells(r, "G").Value = vCode
     ws.Cells(r, "H").Value = weight
 End Sub
-
 
 Private Sub IR_UpdateTotal(ByVal ws As Worksheet, ByVal startRow As Long, ByVal totalRow As Long)
     ws.Cells(totalRow, "G").Value = "計"
@@ -2042,10 +2043,9 @@ Public Sub ApplyBorderLayoutFromTemplate(ByVal ws As Worksheet, _
         If lastTotalRow + 1 > endRowFinal Then endRowFinal = lastTotalRow + 1
     End If
 
-    '--- 左外枠（テンプレの左罫線） ※ lastRow → endRowFinal
-    CopyBorderStyle ws.Cells(templateRow, cFirst).Borders(xlEdgeLeft), _
-                    ws.Range(ws.Cells(startRow, cFirst), ws.Cells(endRowFinal, cFirst)).Borders(xlEdgeLeft)
-
+    '--- 左外枠は不要：A列左側の既存罫線も削除する
+    ws.Range(ws.Cells(startRow, cFirst), ws.Cells(endRowFinal, cFirst)).Borders(xlEdgeLeft).LineStyle = xlNone
+    
     '--- 右外枠 ※ lastRow → endRowFinal
     CopyBorderStyle ws.Cells(templateRow, cLast).Borders(xlEdgeRight), _
                     ws.Range(ws.Cells(startRow, cLast), ws.Cells(endRowFinal, cLast)).Borders(xlEdgeRight)
@@ -2305,7 +2305,7 @@ Private Sub IR_NormalizeOneBlock(ByVal ws As Worksheet, ByVal startRow As Long, 
     newTotalRow = startRow + needRows
 
     '========================
-    ' 5) 一括書き戻し（A:H） ←ここが滑らかさの本命
+    ' 5) 一括書き戻し（A:H）
     '========================
     Progress_MarqueeTick "整頓中（書き戻し）… " & md, 0.03
 
@@ -2741,7 +2741,6 @@ EH:
     AI_TryParseDateLike = False
 End Function
 
-
 '========================================================
 ' 計行の直後を「空白1行」に統一（余分な空白は削除／無ければ挿入）
 '========================================================
@@ -2953,7 +2952,6 @@ Private Function AI_IsRowBlank(ByVal ws As Worksheet, ByVal r As Long, ByVal dat
     AI_IsRowBlank = True
 End Function
 
-
 '========================================================
 ' タグ（A/B 等）抽出：括弧ラベル（Module2 の BRACE_TAG）から行→タグを作る
 '========================================================
@@ -3154,7 +3152,6 @@ EH:
     BuildPlusJoinLimited_FilterByTag = ""
 End Function
 
-
 '===========================
 ' 日付の正規化（m/d）
 '  - セルが日付シリアルでも文字列でもOK
@@ -3212,7 +3209,6 @@ Private Function IR_NormalizeMD(ByVal v As Variant) As String
 EH:
     IR_NormalizeMD = ""
 End Function
-
 
 Private Function AI_LastUsedRowAH(ByVal ws As Worksheet) As Long
     Dim mx As Long

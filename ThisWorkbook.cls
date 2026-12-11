@@ -7,6 +7,7 @@ Attribute VB_GlobalNameSpace = False
 Attribute VB_Creatable = False
 Attribute VB_PredeclaredId = True
 Attribute VB_Exposed = True
+'V1.2
 Option Explicit
 
 '================ 設定（必要に応じて変更） ================
@@ -18,11 +19,12 @@ Private Const WATCH_E As String = "E2:E1000"  ' E列の監視範囲（部分強調）
 Private Const STAMP_TEXT As String = "☆"      ' A列に書くスタンプ文字
 Private Const EXCLUDE_SHEETS As String = "書式ルール用,原紙"   ' 例: "設定,マスター"
 ' E列で太字・赤にしたい語（カンマ区切り）。例: "至急,重要,確認"
-Private Const E_KEYWORDS_CSV As String = "急ぎ,AZ,納期変更,変更,客先手配便,路線便出荷,YG便,発注"
+Private Const E_KEYWORDS_CSV As String = "急ぎ,AZ,一部納期変更,納期変更,変更,客先手配便,客先便,路線便出荷,YG便,発注,再めっき,クレーム品,訂正"
 '===========================================================
 
+'▼ ブック全体：B/G/H/E列の変更を監視
 Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
-  On Error GoTo CleanExit
+    On Error GoTo CleanExit
 
     ' 行の挿入/削除など「行全体」操作が原因の変更は一切処理しない
     If IsRowInsertDeleteChange(Target, Sh) Then Exit Sub
@@ -59,11 +61,11 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
     If Not rng Is Nothing Then
         For Each c In rng.Cells
             If Not c.HasFormula Then
-                Dim tG As Variant, sG As String, tmp As String
-                tG = c.Value
-                If VarType(tG) = vbString Or VarType(tG) = vbDouble Then
-                    sG = CStr(tG)
-                    If InStr(sG, "/") > 0 Then
+                Dim tg As Variant, sG As String, tmp As String
+                tg = c.Value
+                If VarType(tg) = vbString Or VarType(tg) = vbDouble Then
+                    sG = CStr(tg)
+                    If InStr(sG, "/") > 0 Or InStr(sG, "／") > 0 Then
                         ' 1) MM/DD の直後に「入荷」を自動付与（既に付いていれば何もしない）
                         tmp = EnsureNyukaAfterDate(sG)
                         ' 2) 「MM/DD入荷」だけを括弧で包む（前3～4桁数字は括弧外／二重回避）
@@ -77,7 +79,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
             Dim hCell As Range, aCell As Range
             Set hCell = Sh.Cells(c.row, "H")
             Set aCell = Sh.Cells(c.row, "A")
-            'ApplyStampByWeight hCell, aCell, STAMP_TEXT
+            ApplyStampByWeight hCell, aCell, STAMP_TEXT
         Next
     End If
 
@@ -86,7 +88,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
     If Not rng Is Nothing Then
         For Each c In rng.Cells
             Dim aCell2 As Range: Set aCell2 = Sh.Cells(c.row, "A")
-            'ApplyStampByWeight c, aCell2, STAMP_TEXT
+            ApplyStampByWeight c, aCell2, STAMP_TEXT
         Next
     End If
 
@@ -99,6 +101,7 @@ Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
             End If
         Next
     End If
+
 CleanExit:
     Application.EnableEvents = True
 End Sub
@@ -121,7 +124,6 @@ Private Function IsRowInsertDeleteChange(ByVal Target As Range, ByVal Sh As Obje
         Exit Function
     End If
 End Function
-
 
 '================== B→C：曜日入力支援 ==================
 ' 上方向に連続する2行が空白か判定（row-1 と row-2 が空）
@@ -146,27 +148,25 @@ Private Function WeekdayJP(ByVal d As Date) As String
     WeekdayJP = Choose(n, "日", "月", "火", "水", "木", "金", "土")
 End Function
 
-'現在別マクロにて制御しているのでコメントアウト中
-''================== A列マーク制御（重量で判断） ==================
-'Private Sub ApplyStampByWeight(ByVal hCell As Range, ByVal aCell As Range, ByVal stamp As String)
-'    If HasWeightInput(hCell) Then
-'        aCell.Value = stamp                 ' 重量が“入力”されていれば表示
-'    Else
-'        If Not IsRedFont(aCell) Then        ' 赤は消さない
-'            aCell.ClearContents             ' 重量が無ければ削除
-'        End If
-'    End If
-'End Sub
-'
-'' 「重量が入力されているか」を判定：数式でなく、非空で、数値
-'Private Function HasWeightInput(ByVal hCell As Range) As Boolean
-'    If hCell Is Nothing Then Exit Function
-'    If hCell.HasFormula Then Exit Function
-'    Dim s As String: s = Trim$(CStr(hCell.Value))
-'    If Len(s) = 0 Then Exit Function
-'    If IsNumeric(s) Then HasWeightInput = True
-'End Function
-'
+'================== A列マーク制御（重量で判断） ==================
+Private Sub ApplyStampByWeight(ByVal hCell As Range, ByVal aCell As Range, ByVal stamp As String)
+    If HasWeightInput(hCell) Then
+        aCell.Value = stamp                 ' 重量が“入力”されていれば表示
+    Else
+        If Not IsRedFont(aCell) Then        ' 赤は消さない
+            aCell.ClearContents             ' 重量が無ければ削除
+        End If
+    End If
+End Sub
+
+' 「重量が入力されているか」を判定：数式でなく、非空で、数値
+Private Function HasWeightInput(ByVal hCell As Range) As Boolean
+    If hCell Is Nothing Then Exit Function
+    If hCell.HasFormula Then Exit Function
+    Dim s As String: s = Trim$(CStr(hCell.Value))
+    If Len(s) = 0 Then Exit Function
+    If IsNumeric(s) Then HasWeightInput = True
+End Function
 
 '================== 書式ヘルパ ==================
 ' 赤文字判定（条件付き書式も考慮）
@@ -202,64 +202,87 @@ Private Function IsExcludedSheet(ByVal sheetName As String, ByVal csv As String)
     Next
 End Function
 
-
 '================== G列：入荷付与＋括弧化のヘルパー ==================
 ' MM/DD の直後に「入荷」を自動付与（既に入荷が続いていれば付けない）
 Private Function EnsureNyukaAfterDate(ByVal s As String) As String
     Dim re As Object: Set re = CreateObject("VBScript.RegExp")
-    Dim m As Object, out As String, pos As Long
-    Dim coreDate As String
-    coreDate = "\d{1,2}/\d{1,2}"              ' 変種: "\d{1,2}[/／\-.]\d{1,2}"
+    Dim m As Object, OUT As String, pos As Long
+    Dim pat As String
+    
+    ' 3桁コード + 月/日 を拾う（/ と ／対応、日付は 1-12 / 1-31）
+    ' 製造番号は3桁優先。11月・12月を4桁コードと誤認しない。
+    pat = "(\d{3,4}?)((?:1[0-2]|0?[1-9])[/／](?:3[01]|[12]\d|0?[1-9]))"          ' 変種: "\d{1,2}[/／\-.]\d{1,2}"
 
-    re.pattern = coreDate
+    re.pattern = pat
     re.Global = True
     re.IgnoreCase = False
 
-    out = "": pos = 1
+    OUT = "": pos = 1
     For Each m In re.Execute(s)
         Dim st As Long, en As Long: st = m.FirstIndex + 1: en = st + m.Length - 1
         Dim next2 As String: next2 = NextNonSpaceTwo(s, en)
 
         If next2 = "入荷" Then
-            out = out & mid$(s, pos, en - pos + 1)
+            OUT = OUT & mid$(s, pos, en - pos + 1)
         Else
-            out = out & mid$(s, pos, en - pos + 1) & "入荷"
+            OUT = OUT & mid$(s, pos, en - pos + 1) & "入荷"
         End If
         pos = en + 1
     Next
-    out = out & mid$(s, pos)
+    OUT = OUT & mid$(s, pos)
 
-    EnsureNyukaAfterDate = out
+    EnsureNyukaAfterDate = OUT
 End Function
 
 ' 「MM/DD入荷」だけを1パスで括弧化。数字は触らない／二重括弧にしない
+' 「MM/DD入荷」だけを括弧化（コードは括弧の外）
 Private Function WrapDateOnly_KeepCode(ByVal s As String, ByVal parL As String, ByVal parR As String) As String
     Dim re As Object: Set re = CreateObject("VBScript.RegExp")
-    Dim m As Object, out As String, pos As Long
-    Dim core As String
-    core = "\d{1,2}/\d{1,2}入荷"               ' 変種: "\d{1,2}[/／\-.]\d{1,2}入荷"
+    Dim m As Object, OUT As String, pos As Long
+    Dim pat As String
 
-    re.pattern = core
+    ' ★末尾のスペースは入れない★
+    ' 3～4桁コード + 月/日入荷（/ と ／対応、日付は 1-12 / 1-31、2桁日優先）
+    ' 製造番号は3桁優先。11月・12月を4桁コードと誤認しない。
+    pat = "(\d{3,4}?)((?:1[0-2]|0?[1-9])[/／](?:3[01]|[12]\d|0?[1-9])入荷)"
+
+    re.pattern = pat
     re.Global = True
     re.IgnoreCase = False
 
-    out = "": pos = 1
+    OUT = "": pos = 1
     For Each m In re.Execute(s)
-        Dim st As Long, en As Long: st = m.FirstIndex + 1: en = st + m.Length - 1
+        Dim st As Long, en As Long
+        st = m.FirstIndex + 1
+        en = st + m.Length - 1
+
+        Dim code As String, dateNyuka As String
+        code = m.SubMatches(0)       ' 401
+        dateNyuka = m.SubMatches(1)  ' 2/3入荷
+
+        ' 日付入荷部分の開始/終了位置（1-based）
+        Dim dateSt As Long, dateEn As Long
+        dateSt = st + Len(code)
+        dateEn = dateSt + Len(dateNyuka) - 1
+
+        ' すでに（ … ）や( … )で囲まれているかを、日付入荷の前後で判定
         Dim chL As String, chR As String
-        chL = PrevNonSpaceChar(s, st)
-        chR = NextNonSpaceChar(s, en)
+        chL = PrevNonSpaceChar(s, dateSt)
+        chR = NextNonSpaceChar(s, dateEn)
 
         If (chL = "（" Or chL = "(") And (chR = "）" Or chR = ")") Then
-            out = out & mid$(s, pos, en - pos + 1)
+            ' 既に括弧済みなら、そのまま
+            OUT = OUT & mid$(s, pos, en - pos + 1)
         Else
-            out = out & mid$(s, pos, st - pos) & parL & m.Value & parR
+            ' コードは外、日付入荷だけ括弧
+            OUT = OUT & mid$(s, pos, st - pos) & code & parL & dateNyuka & parR
         End If
+
         pos = en + 1
     Next
-    out = out & mid$(s, pos)
 
-    WrapDateOnly_KeepCode = out
+    OUT = OUT & mid$(s, pos)
+    WrapDateOnly_KeepCode = OUT
 End Function
 
 ' 左側の直近 非空白1文字
@@ -295,7 +318,6 @@ Private Function NextNonSpaceTwo(ByVal s As String, ByVal idx As Long) As String
     End If
 End Function
 
-
 '================== E列：部分書式（太字・赤） ==================
 ' E_KEYWORDS_CSV に含まれる各語の“該当部分だけ”を太字・赤にする
 Private Sub ApplyBoldRedKeywords(ByVal tgt As Range, ByVal csv As String)
@@ -305,8 +327,8 @@ Private Sub ApplyBoldRedKeywords(ByVal tgt As Range, ByVal csv As String)
 
     ' まずセル全体を通常書式に戻す（他の装飾を壊したくない場合はこの2行を外してください）
     With tgt.Characters(1, Len(s)).Font
-        .Bold = False
-        .ColorIndex = xlColorIndexAutomatic
+'        .Bold = False
+'        .ColorIndex = xlColorIndexAutomatic
     End With
 
     If Len(Trim$(csv)) = 0 Or Len(s) = 0 Then Exit Sub
@@ -330,5 +352,4 @@ Private Sub ApplyBoldRedKeywords(ByVal tgt As Range, ByVal csv As String)
 NextK:
     Next i
 End Sub
-
 
