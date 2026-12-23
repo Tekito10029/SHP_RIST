@@ -1885,9 +1885,11 @@ Private Function IR_MDToDate(ByVal md As String, ByVal baseDate As Date) As Date
     Dim d As Long: d = CLng(Val(a(1)))
 
     Dim y As Long: y = Year(baseDate)
-    ' 11月/12月運用で「月が小さい=翌年」扱い
-    If Month(baseDate) >= 11 Then
-        If m < Month(baseDate) Then y = y + 1
+    ' 削除処理と同じ年またぎルール（10～12月と1～3月）
+    If Month(baseDate) <= 3 And m >= 10 Then
+        y = y - 1
+    ElseIf Month(baseDate) >= 10 And m <= 3 Then
+        y = y + 1
     End If
 
     IR_MDToDate = DateSerial(y, m, d)
@@ -2045,7 +2047,7 @@ Public Sub ApplyBorderLayoutFromTemplate(ByVal ws As Worksheet, _
 
     '--- 左外枠は不要：A列左側の既存罫線も削除する
     ws.Range(ws.Cells(startRow, cFirst), ws.Cells(endRowFinal, cFirst)).Borders(xlEdgeLeft).LineStyle = xlNone
-    
+
     '--- 右外枠 ※ lastRow → endRowFinal
     CopyBorderStyle ws.Cells(templateRow, cLast).Borders(xlEdgeRight), _
                     ws.Range(ws.Cells(startRow, cLast), ws.Cells(endRowFinal, cLast)).Borders(xlEdgeRight)
@@ -2806,7 +2808,7 @@ Public Sub AI_DeleteDateBlocksBeforeG1(ByVal ws As Worksheet, _
         MsgBox "G1 の日付が正しく取得できません。", vbExclamation
         Exit Sub
     End If
-    threshold = CDate(ws.Range(g1Addr).Value)
+    threshold = DateValue(CDate(ws.Range(g1Addr).Value))
 
     Dim lastRow As Long
     lastRow = AI_LastUsedRowAH(ws)
@@ -3057,8 +3059,10 @@ End Function
 Private Function AI_TryParseCellDate(ByVal v As Variant, ByVal threshold As Date, ByRef outDate As Date) As Boolean
     On Error GoTo EH
 
-    ' 1) そのまま日付として読める場合
-    If IsDate(v) Then
+    If IsError(v) Or IsNull(v) Or IsEmpty(v) Then Exit Function
+
+    ' 1) 年を持つExcel日付はその年を保持する
+    If VarType(v) = vbDate Then
         outDate = DateValue(CDate(v))
         AI_TryParseCellDate = True
         Exit Function
@@ -3083,38 +3087,47 @@ Private Function AI_TryParseCellDate(ByVal v As Variant, ByVal threshold As Date
     Dim yy As Long, mm As Long, dd As Long
 
     ' yyyy/m/d を優先
-    re.pattern = "(\d{4})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})"
+    re.pattern = "^\s*(\d{4})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})\s*(?:[（(][^）)]*[）)])?\s*$"
     If re.Test(s) Then
         Set m = re.Execute(s)(0)
         yy = CLng(m.SubMatches(0))
         mm = CLng(m.SubMatches(1))
         dd = CLng(m.SubMatches(2))
+        If mm < 1 Or mm > 12 Or dd < 1 Or dd > 31 Then Exit Function
         outDate = DateSerial(yy, mm, dd)
+        If Year(outDate) <> yy Or Month(outDate) <> mm Or Day(outDate) <> dd Then Exit Function
         AI_TryParseCellDate = True
         Exit Function
     End If
 
-    ' m/d（曜日付き文字列にも対応）
-    re.pattern = "(\d{1,2})\s*/\s*(\d{1,2})"
+    ' m/d（曜日付き文字列にも対応）：IsDateより先に年またぎを補正
+    re.pattern = "^\s*(\d{1,2})\s*/\s*(\d{1,2})\s*(?:[（(][^）)]*[）)])?\s*$"
     If re.Test(s) Then
         Set m = re.Execute(s)(0)
         mm = CLng(m.SubMatches(0))
         dd = CLng(m.SubMatches(1))
 
         yy = Year(threshold)
-        outDate = DateSerial(yy, mm, dd)
+        If mm < 1 Or mm > 12 Or dd < 1 Or dd > 31 Then Exit Function
 
         ' 年またぎ補正
         If Month(threshold) <= 3 And mm >= 10 Then
-            outDate = DateSerial(yy - 1, mm, dd)
+            yy = yy - 1
         ElseIf Month(threshold) >= 10 And mm <= 3 Then
-            outDate = DateSerial(yy + 1, mm, dd)
+            yy = yy + 1
         End If
 
+        outDate = DateSerial(yy, mm, dd)
+        If Year(outDate) <> yy Or Month(outDate) <> mm Or Day(outDate) <> dd Then Exit Function
         AI_TryParseCellDate = True
         Exit Function
     End If
 
+    ' その他の日付形式の救済（年省略の m/d より後に判定）
+    If IsDate(v) Then
+        outDate = DateValue(CDate(v))
+        AI_TryParseCellDate = True
+    End If
     Exit Function
 
 EH:
